@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""
+Open FM w terminalu – bez przeglądarki, bez reklam.
+
+Użycie:
+    python openfm.py              # menu wyboru stacji (z tym, co teraz gra)
+    python openfm.py praca        # od razu konkretna stacja (slug z URL-a open.fm)
+    python openfm.py --list       # lista wszystkich stacji
+
+W menu:  wpisz numer -> gra | wpisz tekst -> filtruje | Enter -> wszystkie | q -> wyjście
+Podczas grania:  q (w mpv) albo Ctrl+C -> powrót do menu
+
+Wymaga odtwarzacza w PATH: mpv (zalecany), ffplay (z ffmpeg) albo VLC.
+Brak zależności Pythona – tylko biblioteka standardowa.
+"""
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+
+API = "https://open.fm/api"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
+POLL_SECONDS = 10
+
+
+def get_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
+
+
+def load_stations():
+    st = get_json(f"{API}/radio/stations").values()
+    return sorted(st, key=lambda s: norm(s["name"]))
+
+
+def load_playlists():
+    """{station_id(str): {"currentSong": {...}, "playlist": [poprzednie utwory]}}"""
+    try:
+        return get_json(f"{API}/radio/playlist")
+    except Exception:
+        return {}
+
+
+def now_playing(playlists, station):
+    song = (playlists.get(str(station["id"])) or {}).get("currentSong") or {}
+    return song.get("string", "")
+
+
+def signed_url(stream_url):
+    q = urllib.parse.quote(stream_url, safe=":/")
+    return get_json(f"{API}/user/token?fp={q}")["url"]
+
+
+def norm(text):
+    """małe litery bez polskich znaków – żeby 'zlote' znalazło 'Złote'"""
+    text = text.lower().replace("ł", "l")
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def player_cmd(url, title):
+    # odtwarzacze wyciszone, żeby nie zamazywały informacji o utworze
+    if shutil.which("mpv"):
+        return ["mpv", "--no-video", "--really-quiet", f"--force-media-title={title}", url]
+    if shutil.which("ffplay"):
+        return ["ffplay", "-nodisp", "-nostats", "-loglevel", "error", "-window_title", title, url]
+    for vlc in ("cvlc", "vlc"):
+        if shutil.which(vlc):
+            return [vlc, "--intf", "dummy", "--quiet", "--play-and-exit", url]
+    sys.exit("Nie znaleziono odtwarzacza. Zainstaluj mpv (np. `winget install mpv` / `brew install mpv`).")
+
+
+class SongWatcher(threading.Thread):
+    """Co kilka sekund sprawdza, co gra na stacji, i wypisuje zmianę utworu."""
+
+    def __init__(self, station):
+        super().__init__(daemon=True)
+        self.station = station
+        self.stop_event = threading.Event()
+        self.last = None
+
+    def run(self):
+        while not self.stop_event.is_set():
+            data = load_playlists().get(str(self.station["id"])) or {}
+            song = (data.get("currentSong") or {}).get("string")
+            if song and song != self.last:
+                if self.last is None:  # pierwszy odczyt – pokaż też kilka poprzednich
+                    prev = [p["string"] for p in data.get("playlist", []) if p.get("string")]
+                    if prev:
+                        print("  Wcześniej: " + "  |  ".join(prev), flush=True)
+                self.last = song
+                print(f"  {time.strftime('%H:%M')}  ♪ {song}", flush=True)
+            self.stop_event.wait(POLL_SECONDS)
+
+    def stop(self):
+        self.stop_event.set()
+
+
+def play(station):
+    """Gra do momentu, aż użytkownik wyjdzie (q / Ctrl+C). Przy zerwaniu streamu łączy ponownie."""
+    title = f"Open FM – {station['name']}"
+    print(f"\n▶ {title}   (q lub Ctrl+C = powrót do menu)\n")
+    watcher = SongWatcher(station)
+    watcher.start()
+    try:
+        while True:
+            try:
+                code = subprocess.run(player_cmd(signed_url(station["streamUrl"]), title)).returncode
+            except KeyboardInterrupt:
+                return
+            except Exception as e:
+                print(f"Błąd: {e} – ponawiam za 5 s")
+                code = 1
+                try:
+                    time.sleep(5)
+                except KeyboardInterrupt:
+                    return
+            if code == 0:  # normalne wyjście z odtwarzacza (q)
+                return
+            print("Połączenie zerwane – łączę ponownie…")
+    finally:
+        watcher.stop()
+        print()
+
+
+def show(items):
+    playlists = load_playlists()
+    width = len(str(len(items)))
+    label = lambda s: s["name"] + (" [premium]" if s.get("premium") else "")
+    name_w = min(max(len(label(s)) for s in items), 36)
+    for i, s in enumerate(items, 1):
+        name = label(s)
+        song = now_playing(playlists, s)
+        line = f"  {i:>{width}}. {name:<{name_w}}"
+        if song:
+            line += f"  ♪ {song}"
+        print(line[:120])
+
+
+def menu(stations):
+    current = stations
+    show(current)
+    while True:
+        try:
+            q = input("\nNumer / szukaj / Enter = wszystkie / q = wyjście > ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return
+        if q.lower() == "q":
+            return
+        if q.isdigit():
+            n = int(q)
+            if 1 <= n <= len(current):
+                play(current[n - 1])
+                show(current)
+            else:
+                print("Nie ma takiego numeru.")
+            continue
+        current = [s for s in stations if norm(q) in norm(s["name"]) or norm(q) in s["slug"]] if q else stations
+        if not current:
+            print("Nic nie znaleziono.")
+            current = stations
+        elif len(current) == 1:
+            play(current[0])
+            current = stations
+            show(current)
+        else:
+            show(current)
+
+
+def main():
+    stations = load_stations()
+    arg = sys.argv[1] if len(sys.argv) > 1 else None
+
+    if arg == "--list":
+        for s in stations:
+            print(f"{s['slug']:<40} {s['name']}")
+    elif arg:
+        match = next((s for s in stations if s["slug"] == arg), None)
+        if not match:
+            sys.exit(f"Nie ma stacji '{arg}'. Sprawdź: python openfm.py --list")
+        play(match)
+    else:
+        print(f"Open FM – {len(stations)} stacji")
+        menu(stations)
+
+
+if __name__ == "__main__":
+    main()
