@@ -3,8 +3,9 @@
 Open FM w terminalu – bez przeglądarki, bez reklam.
 
 Użycie:
-    python openfm.py              # menu wyboru stacji (z tym, co teraz gra)
-    python openfm.py praca        # od razu konkretna stacja (slug z URL-a open.fm)
+    python openfm.py              # domyślna stacja z openfm.ini (jeśli ustawiona), potem menu
+    python openfm.py --menu       # samo menu wyboru stacji (z tym, co teraz gra)
+    python openfm.py praca        # od razu konkretna stacja (slug z URL-a open.fm albo numer z menu)
     python openfm.py --list       # lista wszystkich stacji
 
 W menu:  wpisz numer -> gra | wpisz tekst -> filtruje | Enter -> wszystkie | q -> wyjście
@@ -13,6 +14,7 @@ Podczas grania:  q (w mpv) albo Ctrl+C -> powrót do menu
 Wymaga odtwarzacza w PATH: mpv (zalecany), ffplay (z ffmpeg) albo VLC.
 Brak zależności Pythona – tylko biblioteka standardowa.
 """
+import configparser
 import json
 import shutil
 import subprocess
@@ -22,10 +24,12 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 API = "https://open.fm/api"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
 POLL_SECONDS = 10
+CONFIG = Path(__file__).with_name("openfm.ini")
 
 
 def get_json(url):
@@ -35,8 +39,16 @@ def get_json(url):
 
 
 def load_stations():
-    st = get_json(f"{API}/radio/stations").values()
-    return sorted(st, key=lambda s: norm(s["name"]))
+    # przy autostarcie sieć bywa jeszcze niegotowa – ponawiaj przez ok. 2 minuty
+    for attempt in range(24):
+        try:
+            st = get_json(f"{API}/radio/stations").values()
+            return sorted(st, key=lambda s: norm(s["name"]))
+        except Exception as e:
+            if attempt == 23:
+                raise
+            print(f"Brak połączenia ({e}) – ponawiam za 5 s…", flush=True)
+            time.sleep(5)
 
 
 def load_playlists():
@@ -173,6 +185,20 @@ def menu(stations):
             show(current)
 
 
+def default_station():
+    """Domyślna stacja z openfm.ini obok skryptu (numer z menu albo slug) – albo None."""
+    cfg = configparser.ConfigParser(inline_comment_prefixes=("#", ";"))
+    cfg.read(CONFIG, encoding="utf-8")
+    return cfg.get("openfm", "stacja", fallback="").strip() or None
+
+
+def find_station(stations, key):
+    if key.isdigit():
+        n = int(key)
+        return stations[n - 1] if 1 <= n <= len(stations) else None
+    return next((s for s in stations if s["slug"] == key), None)
+
+
 def main():
     stations = load_stations()
     arg = sys.argv[1] if len(sys.argv) > 1 else None
@@ -180,13 +206,20 @@ def main():
     if arg == "--list":
         for s in stations:
             print(f"{s['slug']:<40} {s['name']}")
-    elif arg:
-        match = next((s for s in stations if s["slug"] == arg), None)
+    elif arg and arg != "--menu":
+        match = find_station(stations, arg)
         if not match:
             sys.exit(f"Nie ma stacji '{arg}'. Sprawdź: python openfm.py --list")
         play(match)
     else:
         print(f"Open FM – {len(stations)} stacji")
+        key = default_station() if arg is None else None
+        if key:
+            match = find_station(stations, key)
+            if match:
+                play(match)
+            else:
+                print(f"Nie ma stacji '{key}' z {CONFIG.name} – pokazuję menu.")
         menu(stations)
 
 

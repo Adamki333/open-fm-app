@@ -17,10 +17,27 @@ brew install mpv        # macOS
 ## Użycie
 
 ```bash
-python openfm.py            # menu wyboru stacji (z aktualnie granym utworem)
-python openfm.py praca      # od razu konkretna stacja (slug z adresu open.fm)
+python openfm.py            # domyślna stacja z openfm.ini (jeśli ustawiona), potem menu
+python openfm.py --menu     # samo menu wyboru stacji (z aktualnie granym utworem)
+python openfm.py praca      # od razu konkretna stacja (slug z adresu open.fm albo numer z menu)
 python openfm.py --list     # lista wszystkich stacji ze slugami
 ```
+
+### Domyślna stacja
+
+Plik `openfm.ini` obok skryptu (nie jest w repozytorium – utwórz go sam):
+
+```ini
+[openfm]
+stacja = 129    # numer z menu albo slug, np. pop-na-caly-dzien; puste = od razu menu
+```
+
+Numery z menu mogą się przesunąć, gdy Open FM doda lub usunie stację, więc slug jest pewniejszy.
+
+### Autostart (Windows)
+
+Skrót do `python openfm.py` w folderze `shell:startup` (Win+R → `shell:startup`) uruchamia
+radio z domyślną stacją po zalogowaniu. Przy starcie skrypt czeka do ok. 2 minut na sieć.
 
 W menu: numer = odtwarzanie, tekst = filtrowanie listy (działa bez polskich znaków, np. `zlote`),
 Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wraca do menu.
