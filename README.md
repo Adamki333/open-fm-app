@@ -45,6 +45,13 @@ Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem
 Dwuklik albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
 startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
 
+Animacje: podczas grania od logo rozchodzą się fale, kropka „oddycha”, za logo świeci poświata, a pod tytułem
+tańczy dekoracyjne widmo (kształtowane przez equalizer; to nie jest prawdziwa analiza dźwięku). Przy łączeniu
+wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany tytułu utworu przesuwają się w pionie,
+a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
+kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu. Animacje ciągłe
+chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
+
 #### Equalizer i wyjście dźwięku (wymaga mpv)
 
 - **Wyjście dźwięku** – lista rozwijana obok wyszukiwarki (np. głośnik Bluetooth). Odświeża się przy każdym
@@ -69,6 +76,13 @@ build.bat                 # PyInstaller -> dist\OpenFM\OpenFM.exe (folder dist\ 
 
 Exe szuka `openfm.ini` obok siebie albo w folderze projektu (kilka poziomów wyżej), więc ustawienia
 przeżywają przebudowę. Odtwarzacz (mpv/ffplay/VLC) nadal musi być w `PATH`.
+
+Instalator bez uprawnień administratora (instaluje do `%LOCALAPPDATA%\Programs\OpenFM`, opcjonalny skrót
+na pulpicie, `openfm.ini` nie jest nadpisywany przy aktualizacji) – gotowy plik jest w zakładce Releases:
+
+```bash
+build_installer.bat       # Inno Setup 6 (winget install JRSoftware.InnoSetup) -> dist\OpenFM-setup.exe
+```
 
 ### Autostart (Windows)
 

@@ -14,17 +14,21 @@ Wymaga: pip install PySide6
 """
 import ctypes
 import json
+import math
 import os
+import random
 import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from PySide6.QtCore import (QObject, QPointF, QRectF, QSettings, QSize, QSortFilterProxyModel,
-                            QStandardPaths, Qt, QTimer, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath,
-                           QPen, QPixmap, QShortcut, QStandardItem, QStandardItemModel)
+from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QPropertyAnimation, QRectF, QSettings, QSize,
+                            QSortFilterProxyModel, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QStandardItem,
+                           QStandardItemModel)
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QPushButton,
@@ -283,88 +287,409 @@ class Player:
             self._status(ev, "reconnecting")
 
 
+# ---------- animacje ----------
+
+def mix(a, b, t):
+    """Kolor pośredni między a i b (t = 0…1)."""
+    a, b = QColor(a), QColor(b)
+    return QColor.fromRgbF(*(x + (y - x) * t for x, y in zip(a.getRgbF(), b.getRgbF())))
+
+
+def alpha(color, a):
+    c = QColor(color)
+    c.setAlphaF(max(0.0, min(1.0, a)))
+    return c
+
+
+def smoothstep(x):
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+class Smooth(QObject):
+    """Liczba, która płynnie dochodzi do zadanej wartości i przy każdej klatce odświeża widżet."""
+
+    def __init__(self, widget, value=0.0, ms=220, curve=QEasingCurve.OutCubic):
+        super().__init__(widget)
+        self.widget = widget
+        self.value = self.target = float(value)
+        self.ms = ms
+        self.anim = QVariantAnimation(self)
+        self.anim.setEasingCurve(curve)
+        self.anim.valueChanged.connect(self._step)
+
+    def _step(self, v):
+        self.value = float(v)
+        self.widget.update()
+
+    def to(self, target, ms=None):
+        target = float(target)
+        if target == self.target:
+            return
+        self.target = target
+        self.anim.stop()
+        self.anim.setDuration(self.ms if ms is None else ms)
+        self.anim.setStartValue(self.value)
+        self.anim.setEndValue(target)
+        self.anim.start()
+
+    def jump(self, value):
+        self.anim.stop()
+        self.value = self.target = float(value)
+        self.widget.update()
+
+    def resting(self, value=0.0):
+        """Czy wartość stoi (i ma stać) w danym punkcie – wtedy zegar klatek można zatrzymać."""
+        return self.value == self.target == value
+
+
+class Ticker(QObject):
+    """Zegar klatek dla animacji ciągłych (fale, widmo); chodzi tylko wtedy, gdy jest potrzebny."""
+
+    def __init__(self, parent, callback, fps=60):
+        super().__init__(parent)
+        self.timer = QTimer(self, interval=max(1, round(1000 / fps)))
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(callback)
+
+    def run(self, on):
+        if on and not self.timer.isActive():
+            self.timer.start()
+        elif not on and self.timer.isActive():
+            self.timer.stop()
+
+
 # ---------- widżety ----------
 
 class Logo(QWidget):
-    """Logo Open FM rysowane wektorowo (ostre na każdym ekranie); kropka pulsuje podczas grania."""
+    """Logo Open FM rysowane wektorowo (ostre na każdym ekranie).
+    Podczas grania kropka „oddycha”, a od tarczy rozchodzą się fale; przy łączeniu wokół tarczy krąży łuk."""
+    SIZE, DISC = 130, 50
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(104, 104)
-        self.pulse = False
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.t0 = time.monotonic()
+        self.play = Smooth(self, ms=700)
+        self.wait = Smooth(self, ms=300)
+        self.ticker = Ticker(self, self._tick)
 
-    def set_pulse(self, on):
-        self.pulse = on
+    def set_state(self, state):
+        self.play.to(state == "playing")
+        self.wait.to(state in ("connecting", "reconnecting"))
+        self.ticker.run(True)
+
+    def breath(self):
+        """0…1 – wspólny „oddech” logo i poświaty w nagłówku."""
+        return .5 + .5 * math.sin((time.monotonic() - self.t0) * 2 * math.pi / 1.6)
+
+    def _tick(self):
+        if self.play.resting() and self.wait.resting():
+            self.ticker.run(False)
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
+        t = time.monotonic() - self.t0
         c = QPointF(self.width() / 2, self.height() / 2)
-        r = min(self.width(), self.height()) / 2 - 2
-        for rad, col in ((r, ACCENT), (r * .65, "#000000"), (r * .2, DOT_PULSE if self.pulse else DOT_IDLE)):
-            p.setBrush(QColor(col))
-            p.drawEllipse(c, rad, rad)
+        r = self.DISC
+        play, wait = self.play.value, self.wait.value
+
+        if play > 0:  # fale rozchodzące się od tarczy
+            p.setBrush(Qt.NoBrush)
+            for k in range(3):
+                ph = (t / 2.4 + k / 3) % 1
+                p.setPen(QPen(alpha(ACCENT, (1 - ph) ** 2 * .65 * play), 2))
+                rad = r + 1 + ph * (self.SIZE / 2 - r - 3)
+                p.drawEllipse(c, rad, rad)
+
+        beat = self.breath() * play
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(ACCENT))
+        p.drawEllipse(c, r, r)
+        p.setBrush(QColor("#000000"))
+        p.drawEllipse(c, r * .65, r * .65)
+        if beat > 0:  # miękka poświata wokół kropki
+            g = QRadialGradient(c, r * .5)
+            g.setColorAt(0, alpha(DOT_PULSE, .35 * beat))
+            g.setColorAt(1, alpha(DOT_PULSE, 0))
+            p.setBrush(g)
+            p.drawEllipse(c, r * .5, r * .5)
+        p.setBrush(mix(DOT_IDLE, DOT_PULSE, beat))
+        dot = r * .2 * (1 + .14 * beat)
+        p.drawEllipse(c, dot, dot)
+
+        if wait > 0:  # łuk „łączę…”
+            pen = QPen(alpha(ACCENT_HI, wait), 3)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            rad = r + 7
+            start = -(t * 320) % 360
+            span = 80 + 50 * math.sin(t * 2.6)
+            p.drawArc(QRectF(c.x() - rad, c.y() - rad, 2 * rad, 2 * rad), int(start * 16), int(span * 16))
+
+
+class Head(QFrame):
+    """Nagłówek: podczas grania za logo świeci czerwona poświata, a pod tekstem tańczy widmo
+    (dekoracyjne – kształtują je ustawienia equalizera)."""
+    BARS = 56
+
+    def __init__(self):
+        super().__init__(objectName="head")
+        self.logo = self.btn = None
+        self.gains = [0] * len(EQ_BANDS)
+        self.level = Smooth(self, ms=900, curve=QEasingCurve.InOutSine)
+        self.ticker = Ticker(self, self._tick)
+        rnd = random.Random(7)
+        self.seeds = [(rnd.uniform(1.2, 3.6), rnd.uniform(0, 2 * math.pi), rnd.uniform(.7, 1.3))
+                      for _ in range(self.BARS)]
+        self.h = [0.0] * self.BARS
+        self.t0 = time.monotonic()
+
+    def set_state(self, state):
+        self.level.to(state == "playing")
+        self.ticker.run(True)
+
+    def _gain(self, pos):
+        """Wzmocnienie EQ (dB) w miejscu pos = 0…1 osi częstotliwości (pasma są co oktawę)."""
+        x = pos * (len(self.gains) - 1)
+        i = min(int(x), len(self.gains) - 2)
+        return self.gains[i] + (self.gains[i + 1] - self.gains[i]) * (x - i)
+
+    def _tick(self):
+        t = time.monotonic() - self.t0
+        lvl = self.level.value
+        kick = max(0.0, math.sin(t * 2 * math.pi * 2.0)) ** 8  # „stopa” ok. 120 BPM
+        for i, (f, ph, amp) in enumerate(self.seeds):
+            pos = i / (self.BARS - 1)
+            n = .5 + .5 * math.sin(t * f * 2.1 + ph) * math.cos(t * f * .73 + ph * 2)
+            target = (.18 + .55 * n * amp * (1 - .45 * pos) + .45 * kick * (1 - pos) ** 2)
+            target = max(0.0, min(1.0, target * (1 + self._gain(pos) / 16))) * lvl
+            self.h[i] += (target - self.h[i]) * (.5 if target > self.h[i] else .12)
+        if self.level.resting() and max(self.h) < .005:
+            self.h = [0.0] * self.BARS
+            self.ticker.run(False)
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        lvl = self.level.value
+        if lvl <= 0 and max(self.h) <= 0 or self.logo is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+
+        c = QPointF(self.logo.geometry().center())
+        glow = lvl * (.75 + .25 * self.logo.breath())
+        g = QRadialGradient(c, 190)
+        g.setColorAt(0, alpha(ACCENT, .22 * glow))
+        g.setColorAt(.5, alpha(ACCENT, .06 * glow))
+        g.setColorAt(1, alpha(ACCENT, 0))
+        p.setBrush(g)
+        p.drawRect(self.rect())
+
+        x0 = self.logo.geometry().right() + 22
+        x1 = self.btn.geometry().left() - 22
+        if x1 - x0 < 60:
+            return
+        step = (x1 - x0) / self.BARS
+        bw, top_h, bottom = max(2.0, step * .55), 30.0, float(self.height())
+        grad = QLinearGradient(0, bottom - top_h, 0, bottom)
+        grad.setColorAt(0, alpha(ACCENT_HI, .30))
+        grad.setColorAt(1, alpha(ACCENT, .05))
+        p.setBrush(grad)
+        for i, h in enumerate(self.h):
+            hh = 2 + h * top_h
+            p.drawRoundedRect(QRectF(x0 + i * step + (step - bw) / 2, bottom - hh, bw, hh + 3), bw / 2, bw / 2)
 
 
 class PlayButton(QAbstractButton):
+    """Okrągły przycisk: rośnie po najechaniu, wciska się przy kliknięciu, trójkąt płynnie zmienia się w kwadrat."""
+
     def __init__(self):
         super().__init__()
         self.setFixedSize(68, 68)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover)
         self.playing = False
+        self.hover = Smooth(self, ms=160)
+        self.press = Smooth(self, ms=90)
+        self.morph = Smooth(self, ms=320, curve=QEasingCurve.InOutCubic)
 
     def set_playing(self, on):
         self.playing = on
-        self.update()
+        self.morph.to(on)
+
+    def enterEvent(self, e):
+        self.hover.to(1)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover.to(0)
+        self.press.to(0)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        self.press.to(1)
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self.press.to(0, ms=260)
+        super().mouseReleaseEvent(e)
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
         w = self.width()
-        p.setBrush(QColor(ACCENT_HI if self.underMouse() else ACCENT))
+        m = w / 2
+        s = 1 + .055 * self.hover.value - .09 * self.press.value
+        p.translate(m, m)
+        p.scale(s, s)
+        p.translate(-m, -m)
+        p.setPen(Qt.NoPen)
+        p.setBrush(mix(ACCENT, ACCENT_HI, self.hover.value))
         p.drawEllipse(QRectF(2, 2, w - 4, w - 4))
+
+        # trójkąt (play) i kwadrat (stop) jako 4 punkty – wierzchołek trójkąta rozdziela się na dwa rogi
+        u, k = w * .17, self.morph.value
+        q = u * .84
+        tri = [(m - u * .6, m - u * 1.05), (m + u * 1.2, m), (m + u * 1.2, m), (m - u * .6, m + u * 1.05)]
+        sq = [(m - q, m - q), (m + q, m - q), (m + q, m + q), (m - q, m + q)]
+        path = QPainterPath()
+        for i, ((ax, ay), (bx, by)) in enumerate(zip(tri, sq)):
+            pt = QPointF(ax + (bx - ax) * k, ay + (by - ay) * k)
+            path.lineTo(pt) if i else path.moveTo(pt)
+        path.closeSubpath()
+        pen = QPen(QColor("white"), u * .3)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
         p.setBrush(QColor("white"))
-        m, u = w / 2, w * .17
-        if self.playing:
-            p.drawRoundedRect(QRectF(m - u, m - u, 2 * u, 2 * u), u * .28, u * .28)
-        else:
-            tri = QPainterPath()
-            tri.moveTo(m - u * .7, m - u * 1.2)
-            tri.lineTo(m - u * .7, m + u * 1.2)
-            tri.lineTo(m + u * 1.4, m)
-            tri.closeSubpath()
-            p.drawPath(tri)
+        p.drawPath(path)
 
 
 class ElidedLabel(QLabel):
-    """Etykieta, która zamiast rozpychać okno skraca tekst wielokropkiem."""
+    """Etykieta, która zamiast rozpychać okno skraca tekst wielokropkiem – albo (marquee=True) powoli go przewija.
+    Zmiana tekstu jest animowana (stary odpływa w górę, nowy wjeżdża od dołu), a zmiana koloru płynna."""
+    PAUSE, SPEED = 2.2, 32.0  # s postoju na końcach przewijania, px/s
 
-    def __init__(self, color, size, bold=False, spacing=0):
+    def __init__(self, color, size, bold=False, spacing=0, marquee=False):
         super().__init__()
         f = QFont(FONT, size)
         f.setBold(bold)
         if spacing:
             f.setLetterSpacing(QFont.AbsoluteSpacing, spacing)
         self.setFont(f)
-        self.color = QColor(color)
+        self.color = self.old_color = QColor(color)
+        self.tint = Smooth(self, 1, ms=350)
+        self.old = ""
+        self.swap = Smooth(self, 1, ms=420)
+        self.marquee = marquee
+        self.scroll = Ticker(self, self.update)
+        self.m0 = time.monotonic()
+
+    def setText(self, text):
+        old = self.text()
+        if text == old:
+            return
+        super().setText(text)
+        if self.isVisible():
+            self.old = old
+            self.swap.jump(0)
+            self.swap.to(1)
+        self.m0 = time.monotonic() + self.swap.ms / 1000
+        self._check_scroll()
 
     def set_color(self, color):
-        self.color = QColor(color)
-        self.update()
+        color = QColor(color)
+        if color == self.color:
+            return
+        self.old_color = mix(self.old_color, self.color, self.tint.value)
+        self.color = color
+        self.tint.jump(0)
+        self.tint.to(1)
+
+    def _overflow(self):
+        return QFontMetrics(self.font()).horizontalAdvance(self.text()) - self.width()
+
+    def _check_scroll(self):
+        self.scroll.run(self.marquee and self.isVisible() and self._overflow() > 0)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._check_scroll()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._check_scroll()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.scroll.run(False)
 
     def minimumSizeHint(self):
         return QSize(0, super().minimumSizeHint().height())
 
+    def _offset(self, over):
+        """Przesunięcie tekstu: postój – płynnie do końca – postój – płynnie z powrotem."""
+        travel = over / self.SPEED
+        x = max(0.0, time.monotonic() - self.m0) % (2 * self.PAUSE + 2 * travel)
+        if x < self.PAUSE:
+            return 0.0
+        x -= self.PAUSE
+        if x < travel:
+            return smoothstep(x / travel) * over
+        x -= travel
+        if x < self.PAUSE:
+            return float(over)
+        return (1 - smoothstep((x - self.PAUSE) / travel)) * over
+
+    def _draw(self, p, text, color, opacity, dy):
+        if not text or opacity <= 0:
+            return
+        p.setOpacity(opacity)
+        p.setPen(color)
+        p.setFont(self.font())
+        text = QFontMetrics(self.font()).elidedText(text, Qt.ElideRight, self.width())
+        p.drawText(QRectF(self.rect()).translated(0, dy), Qt.AlignVCenter | Qt.AlignLeft, text)
+
     def paintEvent(self, _):
         p = QPainter(self)
-        p.setPen(self.color)
-        p.setFont(self.font())
-        text = QFontMetrics(self.font()).elidedText(self.text(), Qt.ElideRight, self.width())
-        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        color = mix(self.old_color, self.color, self.tint.value)
+        s, h = self.swap.value, self.height()
+        if s < 1:
+            self._draw(p, self.old, color, 1 - s, -h * .5 * s)
+            self._draw(p, self.text(), color, s, h * .5 * (1 - s))
+            return
+        over = self._overflow()
+        if not (self.marquee and over > 0):
+            self._draw(p, self.text(), color, 1, 0)
+            return
+        # przewijanie: rysuj na boku i wygaszaj brzegi, za którymi coś jest schowane
+        off = self._offset(over)
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(self.size() * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        q = QPainter(pm)
+        q.setRenderHint(QPainter.TextAntialiasing)
+        q.setPen(color)
+        q.setFont(self.font())
+        w = self.width()
+        q.drawText(QRectF(-off, 0, w + over + 4, h), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        fade = min(28.0, w / 5)
+        g = QLinearGradient(0, 0, w, 0)
+        g.setColorAt(0, alpha("black", 1 - min(1.0, off / fade)))
+        g.setColorAt(fade / w, QColor("black"))
+        g.setColorAt(1 - fade / w, QColor("black"))
+        g.setColorAt(1, alpha("black", 1 - min(1.0, (over - off) / fade)))
+        q.fillRect(QRectF(0, 0, w, h), g)
+        q.end()
+        p.drawPixmap(0, 0, pm)
 
 
 class StationDelegate(QStyledItemDelegate):
@@ -372,12 +697,40 @@ class StationDelegate(QStyledItemDelegate):
     SONG_FONT = QFont(FONT, 10)
     PILL_FONT = QFont(FONT, 7, QFont.Bold)
 
+    ROW = 44
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+        self.state = "idle"  # stan odtwarzania – przy granej stacji: kropka, pulsująca kropka albo słupki
+        self.t0 = time.monotonic()
+
     def sizeHint(self, option, index):
-        return QSize(0, 44)
+        return QSize(0, self.ROW)
+
+    def _marker(self, p, x, cy):
+        p.setPen(Qt.NoPen)
+        t = time.monotonic() - self.t0
+        if self.state == "playing":  # trzy podskakujące słupki
+            p.setBrush(QColor(ACCENT_HI))
+            for k in range(3):
+                v = .5 + .3 * math.sin(t * (6.1 + 1.9 * k) + k * 2.1) + .2 * math.sin(t * (2.3 + .8 * k) + k)
+                hh = 3 + 11 * max(0.0, min(1.0, v))
+                p.drawRoundedRect(QRectF(x - 1 + k * 4.5, cy + 7 - hh, 3, hh), 1.5, 1.5)
+        elif self.state in ("connecting", "reconnecting"):
+            p.setBrush(alpha(ACCENT, .35 + .65 * (.5 + .5 * math.sin(t * 7))))
+            p.drawEllipse(QPointF(x + 3, cy), 3.5, 3.5)
+        else:
+            p.setBrush(QColor(ACCENT))
+            p.drawEllipse(QPointF(x + 3, cy), 3.5, 3.5)
 
     def paint(self, p, opt, idx):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
+        a = self.view.reveal(opt.rect.top())
+        if a < 1:  # wiersze wjeżdżają po kolei po wczytaniu listy
+            p.setOpacity(a)
+            p.translate(24 * (1 - a), 0)
         r = QRectF(opt.rect).adjusted(2, 2, -2, -2)
         playing = bool(idx.data(ROLE_PLAYING))
         if opt.state & QStyle.State_Selected:
@@ -392,10 +745,8 @@ class StationDelegate(QStyledItemDelegate):
             p.drawRoundedRect(r, 10, 10)
 
         x = r.left() + 16
-        if playing:  # czerwona kropka przy granej stacji
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
-            p.drawEllipse(QPointF(x + 3, r.center().y()), 3.5, 3.5)
+        if playing:  # znacznik granej stacji
+            self._marker(p, x, r.center().y())
         x += 16
 
         name_w = min(320.0, r.width() * .42)
@@ -463,6 +814,31 @@ class SearchEdit(QLineEdit):
 
 class StationList(QListView):
     top_up = Signal()
+    INTRO, STAGGER = .45, .035  # s animacji jednego wiersza, s opóźnienia na kolejny wiersz
+
+    def __init__(self):
+        super().__init__()
+        self.intro_t = None
+        self.ticker = Ticker(self, self._tick)
+
+    def intro(self):
+        """Wiersze widoczne na ekranie pojawiają się kaskadą."""
+        self.intro_t = time.monotonic()
+        self.ticker.run(True)
+
+    def reveal(self, top):
+        if self.intro_t is None:
+            return 1.0
+        x = (time.monotonic() - self.intro_t - max(0, top) / StationDelegate.ROW * self.STAGGER) / self.INTRO
+        x = max(0.0, min(1.0, x))
+        return 1 - (1 - x) ** 3
+
+    def _tick(self):
+        rows = self.viewport().height() / StationDelegate.ROW + 1
+        if time.monotonic() - self.intro_t > self.INTRO + rows * self.STAGGER:
+            self.intro_t = None
+            self.ticker.run(False)
+        self.viewport().update()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Up and self.currentIndex().row() <= 0:
@@ -531,34 +907,94 @@ class EqPanel(QFrame):
             self.sliders.append(sl)
             self.vals.append(val)
         self.preset.activated.connect(lambda _: self._pick(self.preset.currentText()))
+        # wybór presetu: suwaki płynnie dojeżdżają do nowych wartości
+        self.glide = QVariantAnimation(self, duration=380, startValue=0.0, endValue=1.0)
+        self.glide.setEasingCurve(QEasingCurve.OutCubic)
+        self.glide.valueChanged.connect(self._glide_step)
+        self.glide.finished.connect(lambda: self.set_gains(self.glide_to))
+        self.glide_from = self.glide_to = list(gains)
         self.set_gains(gains, emit=False)
 
     def gains(self):
         return [s.value() for s in self.sliders]
 
-    def set_gains(self, gains, emit=True):
+    def _put(self, gains):
         for s in self.sliders:
             s.blockSignals(True)
         for s, g in zip(self.sliders, gains):
-            s.setValue(int(g))
+            s.setValue(round(g))
         for s in self.sliders:
             s.blockSignals(False)
+
+    def set_gains(self, gains, emit=True):
+        self._put(gains)
         self._refresh(emit)
 
     def _pick(self, name):
         if name in PRESETS:
-            self.set_gains(PRESETS[name])
+            self.glide.stop()
+            self.glide_from, self.glide_to = self.gains(), list(PRESETS[name])
+            self.glide.start()
+
+    def _glide_step(self, k):
+        self._put([a + (b - a) * k for a, b in zip(self.glide_from, self.glide_to)])
+        self._labels(self.gains())
 
     def _moved(self):
+        self.glide.stop()
         self._refresh(True)
+
+    def _labels(self, g):
+        for v, x in zip(self.vals, g):
+            v.setText(f"{x:+d}" if x else "0")
 
     def _refresh(self, emit):
         g = self.gains()
-        for v, x in zip(self.vals, g):
-            v.setText(f"{x:+d}" if x else "0")
+        self._labels(g)
         self.preset.setCurrentText(preset_name(g))
         if emit:
             self.changed.emit(g)
+
+
+class Reveal(QWidget):
+    """Kontener, który płynnie wysuwa (i chowa) swoją zawartość; GAP = odstęp pod nią, też wysuwany."""
+    GAP = 12
+
+    def __init__(self, child):
+        super().__init__()
+        self.child = child
+        child.setParent(self)
+        self.opened = False
+        self.setFixedHeight(0)
+        self.hide()
+        self.anim = QVariantAnimation(self, duration=300)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.valueChanged.connect(self._height)
+        self.anim.finished.connect(lambda: None if self.opened else self.hide())
+
+    def _full(self):
+        return self.child.sizeHint().height() + self.GAP
+
+    def set_open(self, on):
+        self.opened = on
+        if on:
+            self.show()
+        self.anim.stop()
+        self.anim.setStartValue(self.height())
+        self.anim.setEndValue(self._full() if on else 0)
+        self.anim.start()
+
+    def _height(self, h):
+        self.setFixedHeight(int(h))
+        self._place()
+
+    def _place(self):
+        f = self._full()
+        self.child.setGeometry(0, self.height() - f, self.width(), f - self.GAP)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place()
 
 
 def search_icon():
@@ -604,6 +1040,7 @@ class Window(QMainWindow):
         except Exception:
             gains = PRESETS[DEFAULT_PRESET]
 
+        self.row_ticker = Ticker(self, self._tick_row, fps=30)  # słupki przy granej stacji
         self._build(gains)
         self._fill_devices()
         self._push_extra()
@@ -614,10 +1051,8 @@ class Window(QMainWindow):
                           (self.bus.stations, self.on_stations), (self.bus.playlists, self.on_playlists),
                           (self.bus.fatal, self.on_fatal)):
             sig.connect(slot)
-        self.timer = QTimer(self, interval=700)
-        self.timer.timeout.connect(lambda: self.logo.set_pulse(not self.logo.pulse)
-                                   if self.state == "playing" else None)
-        self.timer.start()
+        self.setWindowOpacity(0)  # okno pojawia się płynnie (showEvent)
+        self.fade_in = QPropertyAnimation(self, b"windowOpacity", self, duration=260, startValue=0.0, endValue=1.0)
         self.eq_timer = QTimer(self, singleShot=True, interval=80)  # nie zasypuj mpv podczas przeciągania suwaka
         self.eq_timer.timeout.connect(self._apply_eq_live)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
@@ -633,7 +1068,7 @@ class Window(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
 
-        head = QFrame(objectName="head")
+        head = self.head = Head()
         head.setFixedHeight(170)
         row = QHBoxLayout(head)
         row.setContentsMargins(24, 20, 24, 20)
@@ -644,9 +1079,9 @@ class Window(QMainWindow):
         text.setSpacing(2)
         text.addStretch()
         self.status_lbl = ElidedLabel(MUTED, 9, bold=True, spacing=1)
-        self.name_lbl = ElidedLabel(TEXT, 22, bold=True)
-        self.song_lbl = ElidedLabel(TEXT, 13)
-        self.prev_lbl = ElidedLabel(MUTED, 10)
+        self.name_lbl = ElidedLabel(TEXT, 22, bold=True, marquee=True)
+        self.song_lbl = ElidedLabel(TEXT, 13, marquee=True)
+        self.prev_lbl = ElidedLabel(MUTED, 10, marquee=True)
         for w in (self.status_lbl, self.name_lbl, self.song_lbl, self.prev_lbl):
             text.addWidget(w)
         text.addStretch()
@@ -654,11 +1089,12 @@ class Window(QMainWindow):
         self.btn = PlayButton()
         self.btn.clicked.connect(self.toggle)
         row.addWidget(self.btn)
+        head.logo, head.btn, head.gains = self.logo, self.btn, list(gains)
         col.addWidget(head)
 
         body = QVBoxLayout()
         body.setContentsMargins(24, 16, 24, 24)
-        body.setSpacing(12)
+        body.setSpacing(0)  # odstępy dodawane ręcznie – equalizer wysuwa się razem ze swoim
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
@@ -681,18 +1117,20 @@ class Window(QMainWindow):
         self.eq_btn.toggled.connect(self._toggle_eq)
         bar.addWidget(self.eq_btn)
         body.addLayout(bar)
+        body.addSpacing(12)
 
         self.eq = EqPanel(gains)
         self.eq.changed.connect(self._eq_changed)
-        self.eq.setVisible(False)
-        body.addWidget(self.eq)
+        self.eq_box = Reveal(self.eq)
+        body.addWidget(self.eq_box)
 
         self.model = QStandardItemModel(self)
         self.proxy = StationFilter()
         self.proxy.setSourceModel(self.model)
         self.view = StationList()
         self.view.setModel(self.proxy)
-        self.view.setItemDelegate(StationDelegate(self.view))
+        self.delegate = StationDelegate(self.view)
+        self.view.setItemDelegate(self.delegate)
         self.view.setMouseTracking(True)
         self.view.setUniformItemSizes(True)  # wszystkie wiersze równe – układ i przewijanie liczone od razu
         self.view.setEditTriggers(QListView.NoEditTriggers)
@@ -711,6 +1149,8 @@ class Window(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self.windowOpacity() == 0 and self.fade_in.state() != QPropertyAnimation.Running:
+            self.fade_in.start()
         if not self._dark_done and sys.platform == "win32":  # ciemny pasek tytułu (Windows 10/11)
             self._dark_done = True
             try:
@@ -757,9 +1197,10 @@ class Window(QMainWindow):
     # --- equalizer ---
 
     def _toggle_eq(self, on):
-        self.eq.setVisible(on)
+        self.eq_box.set_open(on)
 
     def _eq_changed(self, gains):
+        self.head.gains = list(gains)
         self.settings.setValue("eq/gains", ",".join(str(g) for g in gains))
         self._push_extra()
         self.eq_timer.start()
@@ -843,10 +1284,20 @@ class Window(QMainWindow):
         text, color = STATUS[state]
         self.status_lbl.setText(text)
         self.status_lbl.set_color(color)
-        self.logo.set_pulse(False)
+        self.logo.set_state(state)
+        self.head.set_state(state)
+        self.delegate.state = state
+        self.row_ticker.run(state != "idle")
+        self._tick_row()
         self.btn.set_playing(state != "idle")
         if state == "idle":
             self.setWindowTitle("Open FM")
+
+    def _tick_row(self):
+        """Odświeża tylko wiersz granej stacji (animowany znacznik)."""
+        it = self._item(self.current) if self.current is not None else None
+        if it is not None:
+            self.view.viewport().update(self.view.visualRect(self.proxy.mapFromSource(it.index())))
 
     def show_header(self):
         s = self.current
@@ -883,6 +1334,7 @@ class Window(QMainWindow):
         self.by_id = {str(s["id"]): s for s in stations}
         self.name_lbl.setText("Open FM")
         self._fill()
+        self.view.intro()
         key = openfm.default_station()
         match = openfm.find_station(stations, key) if key else None
         if match:
