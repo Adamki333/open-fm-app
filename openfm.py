@@ -76,11 +76,16 @@ def norm(text):
 
 
 def player_cmd(url, title):
-    # odtwarzacze wyciszone, żeby nie zamazywały informacji o utworze
+    # odtwarzacze wyciszone, żeby nie zamazywały informacji o utworze;
+    # przy zerwanym/zawieszonym streamie mają się zakończyć, żeby play() mógł połączyć ponownie
     if shutil.which("mpv"):
-        return ["mpv", "--no-video", "--really-quiet", f"--force-media-title={title}", url]
+        return ["mpv", "--no-video", "--really-quiet", "--network-timeout=20",
+                f"--force-media-title={title}", url]
     if shutil.which("ffplay"):
-        return ["ffplay", "-nodisp", "-nostats", "-loglevel", "error", "-window_title", title, url]
+        # bez -autoexit ffplay po końcu streamu wisi w ciszy zamiast wyjść;
+        # rw_timeout (µs) przerywa odczyt, który utknął (np. po uśpieniu komputera)
+        return ["ffplay", "-nodisp", "-nostats", "-loglevel", "error", "-autoexit",
+                "-rw_timeout", "20000000", "-window_title", title, url]
     for vlc in ("cvlc", "vlc"):
         if shutil.which(vlc):
             return [vlc, "--intf", "dummy", "--quiet", "--play-and-exit", url]
@@ -98,16 +103,22 @@ class SongWatcher(threading.Thread):
 
     def run(self):
         while not self.stop_event.is_set():
-            data = load_playlists().get(str(self.station["id"])) or {}
-            song = (data.get("currentSong") or {}).get("string")
-            if song and song != self.last:
-                if self.last is None:  # pierwszy odczyt – pokaż też kilka poprzednich
-                    prev = [p["string"] for p in data.get("playlist", []) if p.get("string")]
-                    if prev:
-                        print("  Wcześniej: " + "  |  ".join(prev), flush=True)
-                self.last = song
-                print(f"  {time.strftime('%H:%M')}  ♪ {song}", flush=True)
+            try:
+                self.check()
+            except Exception:
+                pass  # nietypowa odpowiedź API nie może zabić wątku – spróbuj przy następnym odczycie
             self.stop_event.wait(POLL_SECONDS)
+
+    def check(self):
+        data = load_playlists().get(str(self.station["id"])) or {}
+        song = (data.get("currentSong") or {}).get("string")
+        if song and song != self.last:
+            if self.last is None:  # pierwszy odczyt – pokaż też kilka poprzednich
+                prev = [p["string"] for p in data.get("playlist", []) if p.get("string")]
+                if prev:
+                    print("  Wcześniej: " + "  |  ".join(prev), flush=True)
+            self.last = song
+            print(f"  {time.strftime('%H:%M')}  ♪ {song}", flush=True)
 
     def stop(self):
         self.stop_event.set()
@@ -122,19 +133,27 @@ def play(station):
     try:
         while True:
             try:
-                code = subprocess.run(player_cmd(signed_url(station["streamUrl"]), title)).returncode
+                # świeży podpisany adres przy każdym połączeniu
+                cmd = player_cmd(signed_url(station["streamUrl"]), title)
+                code = subprocess.run(cmd).returncode
             except KeyboardInterrupt:
                 return
             except Exception as e:
-                print(f"Błąd: {e} – ponawiam za 5 s")
-                code = 1
+                print(f"Błąd: {e} – ponawiam za 5 s", flush=True)
                 try:
                     time.sleep(5)
                 except KeyboardInterrupt:
                     return
-            if code == 0:  # normalne wyjście z odtwarzacza (q)
+                continue
+            # tylko w mpv da się wyjść klawiszem q (kod 0); ffplay (-nodisp) i VLC (dummy)
+            # kończą się same wyłącznie wtedy, gdy stream się urwał
+            if code == 0 and cmd[0] == "mpv":
                 return
-            print("Połączenie zerwane – łączę ponownie…")
+            print(f"{time.strftime('%H:%M')}  Połączenie zerwane – łączę ponownie…", flush=True)
+            try:
+                time.sleep(2)  # nie zasypuj serwera, gdy odtwarzacz od razu się kończy
+            except KeyboardInterrupt:
+                return
     finally:
         watcher.stop()
         print()
