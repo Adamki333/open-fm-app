@@ -34,6 +34,16 @@ stacja = 129    # numer z menu albo slug, np. pop-na-caly-dzien; puste = od razu
 
 Numery z menu mogą się przesunąć, gdy Open FM doda lub usunie stację, więc slug jest pewniejszy.
 
+### Okienko (GUI)
+
+```bash
+pythonw openfm_gui.py     # bez okna konsoli; python openfm_gui.py też działa
+```
+
+Ciemne okno z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem i przyciskiem play/stop.
+Dwuklik albo Enter na stacji = odtwarzanie. Domyślna stacja z `openfm.ini` startuje od razu.
+Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+
 ### Autostart (Windows)
 
 Skrót do `python openfm.py` w folderze `shell:startup` (Win+R → `shell:startup`) uruchamia
