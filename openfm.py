@@ -32,6 +32,33 @@ POLL_SECONDS = 10
 CONFIG = Path(__file__).with_name("openfm.ini")
 
 
+def set_console_icon():
+    """Ikona okna konsoli (pasek zadań, Alt+Tab) – żeby odróżnić radio od innych programów Pythona.
+    Działa w klasycznej konsoli Windows; w Windows Terminal ikonę okna wyznacza sam terminal."""
+    icon = Path(__file__).with_name("openfm.ico")
+    if sys.platform != "win32" or not icon.exists():
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+        kernel32.GetConsoleWindow.restype = wintypes.HWND
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                      ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80
+        for kind, size in ((0, 16), (1, 32)):  # ICON_SMALL (pasek tytułu), ICON_BIG (pasek zadań)
+            h = user32.LoadImageW(None, str(icon), IMAGE_ICON, size, size, LR_LOADFROMFILE)
+            if h:
+                user32.SendMessageW(hwnd, WM_SETICON, kind, h)
+    except Exception:
+        pass  # ikona to tylko ozdoba – nie może przeszkodzić w odtwarzaniu
+
+
 def get_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=15) as r:
@@ -219,6 +246,7 @@ def find_station(stations, key):
 
 
 def main():
+    set_console_icon()
     stations = load_stations()
     arg = sys.argv[1] if len(sys.argv) > 1 else None
 
