@@ -29,7 +29,21 @@ from pathlib import Path
 API = "https://open.fm/api"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
 POLL_SECONDS = 10
-CONFIG = Path(__file__).with_name("openfm.ini")
+
+
+def _config_path():
+    """openfm.ini obok skryptu; dla skompilowanego exe (dist/OpenFM/OpenFM.exe) – obok exe
+    albo w folderze projektu kilka poziomów wyżej, żeby przebudowa nie kasowała ustawień."""
+    if getattr(sys, "frozen", False):
+        here = Path(sys.executable).resolve().parent
+        for d in (here, *list(here.parents)[:3]):
+            if (d / "openfm.ini").exists():
+                return d / "openfm.ini"
+        return here / "openfm.ini"
+    return Path(__file__).with_name("openfm.ini")
+
+
+CONFIG = _config_path()
 
 
 def set_console_icon():

@@ -6,7 +6,7 @@ zewnętrzny odtwarzacz.
 
 ## Wymagania
 
-- Python 3.8+ (tylko biblioteka standardowa, brak zależności do instalacji)
+- Python 3.8+ (wersja konsolowa `openfm.py` – tylko biblioteka standardowa; okienko wymaga `PySide6`)
 - jeden z odtwarzaczy dostępny w `PATH`: **mpv** (zalecany), `ffplay` (z FFmpeg) lub VLC
 
 ```bash
@@ -37,17 +37,27 @@ Numery z menu mogą się przesunąć, gdy Open FM doda lub usunie stację, więc
 ### Okienko (GUI)
 
 ```bash
+pip install -r requirements.txt
 pythonw openfm_gui.py     # bez okna konsoli; python openfm_gui.py też działa
 ```
 
-Ciemne okno z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem i przyciskiem play/stop.
-Dwuklik albo Enter na stacji = odtwarzanie. Domyślna stacja z `openfm.ini` startuje od razu.
-Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem i przyciskiem play/stop.
+Dwuklik albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
+startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+
+#### Wersja skompilowana (exe)
+
+```bash
+build.bat                 # PyInstaller -> dist\OpenFM\OpenFM.exe (folder dist\ nie jest w repozytorium)
+```
+
+Exe szuka `openfm.ini` obok siebie albo w folderze projektu (kilka poziomów wyżej), więc ustawienia
+przeżywają przebudowę. Odtwarzacz (mpv/ffplay/VLC) nadal musi być w `PATH`.
 
 ### Autostart (Windows)
 
-Skrót do `python openfm.py` w folderze `shell:startup` (Win+R → `shell:startup`) uruchamia
-radio z domyślną stacją po zalogowaniu. Przy starcie skrypt czeka do ok. 2 minut na sieć.
+Skrót w folderze `shell:startup` (Win+R → `shell:startup`) uruchamia radio po zalogowaniu:
+do `dist\OpenFM\OpenFM.exe` (okienko), albo do `python openfm.py` (konsola – czeka do ok. 2 minut na sieć).
 
 W menu: numer = odtwarzanie, tekst = filtrowanie listy (działa bez polskich znaków, np. `zlote`),
 Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wraca do menu.
