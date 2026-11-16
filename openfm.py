@@ -16,6 +16,7 @@ Brak zależności Pythona – tylko biblioteka standardowa.
 """
 import configparser
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -116,12 +117,31 @@ def norm(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
-def player_cmd(url, title):
+def find_mpv(console=True):
+    """mpv z PATH albo – gdy PATH jeszcze się nie odświeżył po `winget install` – z folderu pakietów winget.
+    console=True woli mpv.com (klawisz q w terminalu); console=False – mpv.exe, który działa bez okna
+    i bez procesu pośredniczącego (mpv.com tylko uruchamia mpv.exe, więc jego zabicie zostawiałoby grający mpv)."""
+    names = ("mpv.com", "mpv.exe") if console else ("mpv.exe",)
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    for name in names:
+        for exe in packages.glob(f"mpv*/{name}"):
+            return str(exe)
+    return shutil.which("mpv")  # inne systemy
+
+
+def player_cmd(url, title, extra=(), console=True):
+    """extra – dodatkowe opcje mpv (urządzenie wyjściowe, equalizer, gniazdo IPC); ffplay/VLC je pomijają.
+    console=False – dla programów z oknem (GUI), patrz find_mpv."""
     # odtwarzacze wyciszone, żeby nie zamazywały informacji o utworze;
     # przy zerwanym/zawieszonym streamie mają się zakończyć, żeby play() mógł połączyć ponownie
-    if shutil.which("mpv"):
-        return ["mpv", "--no-video", "--really-quiet", "--network-timeout=20",
-                f"--force-media-title={title}", url]
+    mpv = find_mpv(console)
+    if mpv:
+        return [mpv, "--no-video", "--really-quiet", "--network-timeout=20",
+                f"--force-media-title={title}", *extra, url]
     if shutil.which("ffplay"):
         # bez -autoexit ffplay po końcu streamu wisi w ciszy zamiast wyjść;
         # rw_timeout (µs) przerywa odczyt, który utknął (np. po uśpieniu komputera)
@@ -188,7 +208,7 @@ def play(station):
                 continue
             # tylko w mpv da się wyjść klawiszem q (kod 0); ffplay (-nodisp) i VLC (dummy)
             # kończą się same wyłącznie wtedy, gdy stream się urwał
-            if code == 0 and cmd[0] == "mpv":
+            if code == 0 and Path(cmd[0]).stem.lower() == "mpv":
                 return
             print(f"{time.strftime('%H:%M')}  Połączenie zerwane – łączę ponownie…", flush=True)
             try:

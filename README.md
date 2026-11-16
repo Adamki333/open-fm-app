@@ -45,6 +45,22 @@ Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem
 Dwuklik albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
 startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
 
+#### Equalizer i wyjście dźwięku (wymaga mpv)
+
+- **Wyjście dźwięku** – lista rozwijana obok wyszukiwarki (np. głośnik Bluetooth). Odświeża się przy każdym
+  rozwinięciu; wybór jest zapamiętany. Jeśli zapisane urządzenie jest akurat niedostępne (np. głośnik wyłączony),
+  radio gra na domyślnym urządzeniu systemu, żeby nie milczało.
+- **Equalizer** – przycisk „Equalizer”: 10 pasm (32 Hz – 16 kHz, ±12 dB) i presety, w tym trzy pod **JBL Charge 5**
+  (zbalansowany, wokal, wieczór), „Bas” i „Jasny”. Dwuklik na suwaku = 0 dB. Presety to punkty wyjścia dobrane
+  „na papierze”, nie na słuch – dostrój suwakami. Przy dodatnich wzmocnieniach program sam obniża głośność,
+  żeby uniknąć przesterowania.
+- Zmiany idą do działającego mpv przez IPC, więc dźwięk się nie przerywa. Ustawienia są w
+  `%APPDATA%\OpenFM\OpenFM.ini`. Z `ffplay`/VLC te funkcje są wyłączone.
+
+```bash
+winget install mpv        # albo: winget install mpv-player.mpv-CI.MSVC (wersja przenośna, bez admina)
+```
+
 #### Wersja skompilowana (exe)
 
 ```bash
