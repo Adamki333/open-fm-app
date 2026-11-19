@@ -15,6 +15,7 @@ Wymaga odtwarzacza w PATH: mpv (zalecany), ffplay (z ffmpeg) albo VLC.
 Brak zależności Pythona – tylko biblioteka standardowa.
 """
 import configparser
+import gzip
 import json
 import os
 import shutil
@@ -29,7 +30,7 @@ from pathlib import Path
 
 API = "https://open.fm/api"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
-POLL_SECONDS = 10
+POLL_SECONDS = 3  # z gzipem to tyle danych, co dawniej co 10 s bez kompresji
 
 
 def _config_path():
@@ -75,9 +76,12 @@ def set_console_icon():
 
 
 def get_json(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=15) as r:
-        return json.load(r)
+        raw = r.read()
+        if r.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+        return json.loads(raw)
 
 
 def load_stations():
@@ -99,6 +103,33 @@ def load_playlists():
         return get_json(f"{API}/radio/playlist")
     except Exception:
         return {}
+
+
+class SongTracker:
+    """API Open FM tuż po zmianie utworu potrafi przez chwilę oddawać poprzedni (nieaktualna kopia w cache).
+    Taki powrót do poprzedniego utworu w ciągu FLAP_SECONDS od zmiany jest ignorowany – tytuł nie miga."""
+    FLAP_SECONDS = 30
+
+    def __init__(self):
+        self.state = {}  # id stacji -> (utwór, poprzedni utwór, czas zmiany, wpis z API)
+
+    def filter(self, data):
+        now = time.monotonic()
+        for sid, entry in data.items():
+            song = ((entry or {}).get("currentSong") or {}).get("string")
+            cur = self.state.get(sid)
+            if not song or cur is None:
+                if song:
+                    self.state[sid] = (song, None, now, entry)
+                continue
+            last, prev, changed, last_entry = cur
+            if song == last:
+                self.state[sid] = (last, prev, changed, entry)
+            elif song == prev and now - changed < self.FLAP_SECONDS:
+                data[sid] = last_entry  # nieaktualna odpowiedź – zostaw nowszy utwór
+            else:
+                self.state[sid] = (song, last, now, entry)
+        return data
 
 
 def now_playing(playlists, station):
@@ -161,6 +192,7 @@ class SongWatcher(threading.Thread):
         self.station = station
         self.stop_event = threading.Event()
         self.last = None
+        self.tracker = SongTracker()
 
     def run(self):
         while not self.stop_event.is_set():
@@ -171,7 +203,7 @@ class SongWatcher(threading.Thread):
             self.stop_event.wait(POLL_SECONDS)
 
     def check(self):
-        data = load_playlists().get(str(self.station["id"])) or {}
+        data = self.tracker.filter(load_playlists()).get(str(self.station["id"])) or {}
         song = (data.get("currentSong") or {}).get("string")
         if song and song != self.last:
             if self.last is None:  # pierwszy odczyt – pokaż też kilka poprzednich

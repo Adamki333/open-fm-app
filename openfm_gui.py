@@ -1487,8 +1487,9 @@ class Window(QMainWindow):
             return
         self.bus.stations.emit(stations)
         ev = threading.Event()
+        tracker = openfm.SongTracker()
         while True:
-            data = openfm.load_playlists()
+            data = tracker.filter(openfm.load_playlists())
             if data:
                 self.bus.playlists.emit(data)
             ev.wait(openfm.POLL_SECONDS)

@@ -115,7 +115,8 @@ Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wr
 
 - Lista stacji i bieżące utwory pochodzą z API `open.fm/api` (`/radio/stations`, `/radio/playlist`).
 - Adres streamu jest podpisywany tokenem z `/user/token`, a potem przekazywany odtwarzaczowi.
-- W tle co 10 s sprawdzany jest aktualny utwór, a zmiany są wypisywane w konsoli.
+- W tle co 3 s sprawdzany jest aktualny utwór (odpowiedź API jest kompresowana, więc to ok. 6 KB/s),
+  a zmiany są wypisywane w konsoli. Chwilowe „powroty” poprzedniego utworu w odpowiedziach API są pomijane.
 - Przy zerwaniu połączenia skrypt łączy się ponownie automatycznie.
 
 ## Uwagi
