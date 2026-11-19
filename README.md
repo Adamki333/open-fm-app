@@ -41,7 +41,8 @@ pip install -r requirements.txt
 pythonw openfm_gui.py     # bez okna konsoli; python openfm_gui.py też działa
 ```
 
-Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem i przyciskiem play/stop.
+Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem, przyciskiem play/stop
+i sercem „dodaj do Polubionych na Spotify”.
 Dwuklik albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
 startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
 
@@ -67,6 +68,24 @@ chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
 ```bash
 winget install mpv        # albo: winget install mpv-player.mpv-CI.MSVC (wersja przenośna, bez admina)
 ```
+
+#### Polubione na Spotify
+
+Serce obok przycisku play dodaje aktualnie grany utwór do **Polubionych** na Spotify (ponowne kliknięcie
+pełnego serca go usuwa). Program szuka utworu po wykonawcy i tytule z Open FM; jeśli nie znajdzie pewnego
+dopasowania, nic nie zapisuje i mówi o tym na pasku statusu. Po zalogowaniu serce samo się wypełnia,
+gdy grany utwór już jest w Polubionych.
+
+Jednorazowa konfiguracja (Spotify nie pozwala na to bez własnej aplikacji):
+
+1. Na [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) utwórz aplikację (*Create app*).
+2. *Redirect URI*: `http://127.0.0.1:8888/callback`, zaznacz *Web API*.
+3. Kliknij serce w Open FM i wklej *Client ID* aplikacji – potem otworzy się przeglądarka z logowaniem do Spotify.
+
+Aplikacje Spotify w trybie deweloperskim działają tylko dla kont dopisanych w *User Management* aplikacji
+(Twoje konto właściciela jest tam od razu), a od lutego 2026 Spotify wymaga, żeby właściciel takiej aplikacji
+miał Premium. Prawy przycisk na sercu: zmiana Client ID albo wylogowanie. Client ID i token logowania
+(bez hasła) są w `%APPDATA%\OpenFM\OpenFM.ini`. Logowanie potrzebuje wolnego portu 8888.
 
 #### Wersja skompilowana (exe)
 

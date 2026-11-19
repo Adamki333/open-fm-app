@@ -10,12 +10,14 @@ Korzysta z logiki z openfm.py (lista stacji, podpisywanie adresu, odtwarzacz mpv
 i z tego samego openfm.ini – jeśli jest w nim domyślna stacja, zaczyna grać od razu.
 Equalizer (z presetami) i wybór urządzenia wyjściowego działają z odtwarzaczem mpv:
 zmiany są wysyłane do działającego mpv przez IPC, więc dźwięk nie przerywa się.
+Serce w nagłówku dodaje grany utwór do „Polubionych” na Spotify (spotify.py).
 Wymaga: pip install PySide6
 """
 import ctypes
 import json
 import math
 import os
+import queue
 import random
 import re
 import subprocess
@@ -30,11 +32,12 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QLi
                            QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QStandardItem,
                            QStandardItemModel)
 from PySide6.QtNetwork import QLocalSocket
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QPushButton,
-                               QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMenu,
+                               QPushButton, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import openfm
+import spotify
 
 BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))  # _MEIPASS = wersja z PyInstallera
 ICON = BASE / "openfm.ico"
@@ -44,6 +47,7 @@ BG, PANEL, PANEL_HI, ROW_SEL = "#101013", "#18181d", "#202027", "#2d1218"
 TEXT, MUTED = "#f3f3f5", "#8d8d99"
 ACCENT, ACCENT_HI = "#ef0025", "#ff2a4a"
 DOT_IDLE, DOT_PULSE = "#6b6b6b", "#d8d8d8"
+SPOTIFY = "#1ed760"
 FONT = "Segoe UI"
 
 STATUS = {
@@ -211,6 +215,18 @@ QSlider::groove:vertical {{ background: #2a2a33; width: 4px; border-radius: 2px;
 QSlider::handle:vertical {{ background: {TEXT}; height: 16px; width: 16px; margin: 0 -6px; border-radius: 8px; }}
 QSlider::handle:vertical:hover {{ background: {ACCENT_HI}; }}
 QToolTip {{ background: {PANEL_HI}; color: {TEXT}; border: 1px solid #3a3a44; padding: 4px 8px; }}
+QDialog {{ background: {BG}; }}
+QDialog QLabel {{ color: {TEXT}; font-size: 10pt; }}
+QDialog QPushButton {{ background: {PANEL}; border: 1px solid {PANEL_HI}; border-radius: 10px;
+            padding: 8px 18px; color: {TEXT}; min-width: 70px; }}
+QDialog QPushButton:hover {{ border: 1px solid #3a3a44; }}
+QDialog QPushButton:default {{ background: {ACCENT}; border: 1px solid {ACCENT}; }}
+QDialog QPushButton:disabled {{ color: #55555f; background: {PANEL}; border: 1px solid {PANEL_HI}; }}
+QMenu {{ background: {PANEL}; border: 1px solid {PANEL_HI}; color: {TEXT}; padding: 4px; }}
+QMenu::item {{ padding: 7px 18px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {ROW_SEL}; }}
+QMenu::item:disabled {{ color: {MUTED}; }}
+QMenu::separator {{ height: 1px; background: {PANEL_HI}; margin: 4px 8px; }}
 """
 
 
@@ -223,6 +239,8 @@ class Bus(QObject):
     stations = Signal(object)
     playlists = Signal(object)
     fatal = Signal(str)
+    spotify = Signal(object)  # wynik operacji na Spotify (dict)
+    sp_token = Signal(str)  # nowy token odświeżania Spotify – do zapisania w ustawieniach
 
 
 class Player:
@@ -438,7 +456,7 @@ class Head(QFrame):
 
     def __init__(self):
         super().__init__(objectName="head")
-        self.logo = self.btn = None
+        self.logo = self.edge = None  # edge – widżet, przed którym kończy się widmo
         self.gains = [0] * len(EQ_BANDS)
         self.level = Smooth(self, ms=900, curve=QEasingCurve.InOutSine)
         self.ticker = Ticker(self, self._tick)
@@ -492,7 +510,7 @@ class Head(QFrame):
         p.drawRect(self.rect())
 
         x0 = self.logo.geometry().right() + 22
-        x1 = self.btn.geometry().left() - 22
+        x1 = self.edge.geometry().left() - 22
         if x1 - x0 < 60:
             return
         step = (x1 - x0) / self.BARS
@@ -568,6 +586,133 @@ class PlayButton(QAbstractButton):
         p.setPen(pen)
         p.setBrush(QColor("white"))
         p.drawPath(path)
+
+
+def heart_path(cx, cy, s):
+    """Serce o „promieniu” s wokół (cx, cy)."""
+    pts = [(-.2, .6, -1, .1, -1, -.3), (-1, -.8, -.35, -1, 0, -.55),
+           (.35, -1, 1, -.8, 1, -.3), (1, .1, .2, .6, 0, .8)]
+    path = QPainterPath(QPointF(cx, cy + .8 * s))
+    for x1, y1, x2, y2, x3, y3 in pts:
+        path.cubicTo(cx + x1 * s, cy + y1 * s, cx + x2 * s, cy + y2 * s, cx + x3 * s, cy + y3 * s)
+    return path
+
+
+class HeartButton(QAbstractButton):
+    """Serce „dodaj do Polubionych na Spotify”: kontur → zielone wypełnienie z podskokiem;
+    podczas pracy (logowanie, wyszukiwanie) kontur pulsuje."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(48, 48)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover)
+        self.liked = False
+        self.busy = False
+        self.fill = Smooth(self, ms=260)
+        self.hover = Smooth(self, ms=160)
+        self.pop = Smooth(self, ms=520)
+        self.pulse = Ticker(self, self.update, fps=30)
+        self.t0 = time.monotonic()
+
+    def set_liked(self, on, animate=True):
+        if on and not self.liked and animate:
+            self.pop.jump(1)
+            self.pop.to(0)
+        self.liked = on
+        self.fill.to(on) if animate else self.fill.jump(on)
+
+    def set_busy(self, on):
+        self.busy = on
+        self.pulse.run(on)
+        self.update()
+
+    def enterEvent(self, e):
+        self.hover.to(1)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover.to(0)
+        super().leaveEvent(e)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        self.update()  # wyszarzenie po setEnabled
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        c = QPointF(w / 2, h / 2)
+        hov = self.hover.value if self.isEnabled() else 0
+        if hov > 0:
+            p.setPen(Qt.NoPen)
+            p.setBrush(alpha(PANEL_HI, hov))
+            p.drawEllipse(c, w / 2 - 1, h / 2 - 1)
+        v = self.pop.value
+        if 0 < v < 1:  # przy polubieniu z serca rozpryskują się kropki
+            k = 1 - v
+            p.setPen(Qt.NoPen)
+            for i in range(8):
+                a = i * math.pi / 4 + math.pi / 8
+                d = 9 + 13 * k
+                p.setBrush(alpha(SPOTIFY if i % 2 else ACCENT_HI, v * 1.4))
+                p.drawEllipse(QPointF(c.x() + d * math.cos(a), c.y() + d * math.sin(a)), 2.2 * v + .4, 2.2 * v + .4)
+        s = 11 * (1 + 1.4 * v * (1 - v))  # podskok przy polubieniu
+        path = heart_path(c.x(), c.y() + 1, s)
+        fill = self.fill.value
+        if not self.isEnabled():
+            line = QColor("#3a3a44")
+        elif self.busy:
+            line = alpha(TEXT, .35 + .65 * (.5 + .5 * math.sin((time.monotonic() - self.t0) * 6)))
+        else:
+            line = mix(mix(MUTED, TEXT, hov), SPOTIFY, fill)
+        pen = QPen(line, 2)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(alpha(SPOTIFY, fill) if fill > 0 else Qt.NoBrush)
+        p.drawPath(path)
+
+
+class SpotifyDialog(QDialog):
+    """Jednorazowa konfiguracja: Client ID własnej aplikacji Spotify."""
+
+    def __init__(self, parent, client_id=""):
+        super().__init__(parent)
+        self.setWindowTitle("Spotify – Polubione utwory")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(14)
+        info = QLabel(
+            "Żeby serce dodawało grany utwór do <b>Polubionych</b> na Spotify, potrzebny jest Client ID "
+            "Twojej własnej aplikacji Spotify (jednorazowo, za darmo):<ol style='margin-left:-20px'>"
+            f"<li>Wejdź na <a style='color:{SPOTIFY}' href='{spotify.DASHBOARD}'>developer.spotify.com/dashboard</a>"
+            " i kliknij <i>Create app</i>.</li>"
+            f"<li>Jako <i>Redirect URI</i> wpisz <b>{spotify.REDIRECT}</b>, zaznacz <i>Web API</i> i zapisz.</li>"
+            "<li>Skopiuj <i>Client ID</i> z ustawień aplikacji i wklej poniżej.</li></ol>"
+            f"<span style='color:{MUTED}'>Potem przy pierwszym kliknięciu serca otworzy się przeglądarka "
+            "z logowaniem do Spotify.</span>")
+        info.setWordWrap(True)
+        info.setTextFormat(Qt.RichText)
+        info.setOpenExternalLinks(True)
+        info.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        lay.addWidget(info)
+        self.edit = QLineEdit(client_id)
+        self.edit.setPlaceholderText("Client ID (32 znaki)")
+        lay.addWidget(self.edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Cancel).setText("Anuluj")
+        self.ok = buttons.button(QDialogButtonBox.Ok)
+        self.ok.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.edit.textChanged.connect(lambda t: self.ok.setEnabled(spotify.valid_client_id(t)))
+        self.ok.setEnabled(spotify.valid_client_id(client_id))
+
+    def client_id(self):
+        return self.edit.text().strip()
 
 
 class ElidedLabel(QLabel):
@@ -1029,6 +1174,10 @@ class Window(QMainWindow):
         self.current = None
         self.state = "idle"
         self._dark_done = False
+        self.song_key = None  # (artysta, tytuł) granego utworu – do Spotify
+        self.sp = None  # klient Spotify (tworzony, gdy jest Client ID)
+        self.sp_jobs = queue.Queue()  # operacje na Spotify idą po kolei w jednym wątku (logowanie bywa długie)
+        threading.Thread(target=self._sp_worker, daemon=True).start()
 
         self.devices = list_devices() if self.has_mpv else []
         self.device = self.settings.value("audio/device", "auto")
@@ -1049,8 +1198,12 @@ class Window(QMainWindow):
 
         for sig, slot in ((self.bus.status, self.on_status), (self.bus.error, self.on_error),
                           (self.bus.stations, self.on_stations), (self.bus.playlists, self.on_playlists),
-                          (self.bus.fatal, self.on_fatal)):
+                          (self.bus.fatal, self.on_fatal), (self.bus.spotify, self.on_spotify),
+                          (self.bus.sp_token, self._sp_save_token)):
             sig.connect(slot)
+        self.flash_timer = QTimer(self, singleShot=True)  # chwilowy komunikat w miejscu statusu
+        self.flash_timer.timeout.connect(self._unflash)
+        self.flash_text = None
         self.setWindowOpacity(0)  # okno pojawia się płynnie (showEvent)
         self.fade_in = QPropertyAnimation(self, b"windowOpacity", self, duration=260, startValue=0.0, endValue=1.0)
         self.eq_timer = QTimer(self, singleShot=True, interval=80)  # nie zasypuj mpv podczas przeciągania suwaka
@@ -1086,10 +1239,17 @@ class Window(QMainWindow):
             text.addWidget(w)
         text.addStretch()
         row.addLayout(text, 1)
+        self.heart = HeartButton()
+        self.heart.setToolTip("Dodaj do Polubionych na Spotify (prawy przycisk – ustawienia)")
+        self.heart.setEnabled(False)
+        self.heart.clicked.connect(self.like)
+        self.heart.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.heart.customContextMenuRequested.connect(self._spotify_menu)
+        row.addWidget(self.heart)
         self.btn = PlayButton()
         self.btn.clicked.connect(self.toggle)
         row.addWidget(self.btn)
-        head.logo, head.btn, head.gains = self.logo, self.btn, list(gains)
+        head.logo, head.edge, head.gains = self.logo, self.heart, list(gains)
         col.addWidget(head)
 
         body = QVBoxLayout()
@@ -1305,10 +1465,14 @@ class Window(QMainWindow):
             self.name_lbl.setText("Open FM")
             self.song_lbl.setText("")
             self.prev_lbl.setText("")
+            self._set_song_key(None)
             return
         self.name_lbl.setText(s["name"])
         data = self.playlists.get(str(s["id"])) or {}
-        song = (data.get("currentSong") or {}).get("string")
+        cur = data.get("currentSong") or {}
+        song = cur.get("string")
+        artist, title = (cur.get("artist") or "").strip(), (cur.get("title") or "").strip()
+        self._set_song_key((artist, title) if artist and title else None)
         self.song_lbl.setText(f"♪  {song}" if song else "")
         prev = [p["string"] for p in data.get("playlist", []) if p.get("string")][:3]
         self.prev_lbl.setText("Wcześniej:  " + "   •   ".join(prev) if prev else "")
@@ -1370,6 +1534,137 @@ class Window(QMainWindow):
         self.name_lbl.setText("Open FM")
         self.status_lbl.setText(msg.upper())
         self.status_lbl.set_color(ACCENT)
+
+    # --- Spotify ---
+
+    def _spotify(self, ask=False):
+        """Klient Spotify; ask=True – bez Client ID pokaż okno konfiguracji."""
+        if self.sp is None:
+            cid = str(self.settings.value("spotify/client_id", "") or "")
+            if not spotify.valid_client_id(cid):
+                if not ask or not self._ask_client_id():
+                    return None
+                cid = str(self.settings.value("spotify/client_id", ""))
+            self.sp = spotify.Spotify(cid, str(self.settings.value("spotify/refresh_token", "") or ""),
+                                      on_tokens=self.bus.sp_token.emit)
+        return self.sp
+
+    def _ask_client_id(self):
+        old = str(self.settings.value("spotify/client_id", "") or "")
+        dlg = SpotifyDialog(self, old)
+        if not dlg.exec():
+            return False
+        cid = dlg.client_id()
+        if cid != old:
+            self.settings.setValue("spotify/client_id", cid)
+            self.settings.setValue("spotify/refresh_token", "")  # token jest związany z aplikacją
+            self.sp = None
+        return True
+
+    def _sp_save_token(self, token):
+        self.settings.setValue("spotify/refresh_token", token)
+
+    def _spotify_menu(self, pos):
+        menu = QMenu(self)
+        menu.addAction("Zmień Client ID aplikacji Spotify…", self._change_client_id)
+        out = menu.addAction("Wyloguj ze Spotify", self._spotify_logout)
+        out.setEnabled(bool(self.settings.value("spotify/refresh_token", "")))
+        menu.exec(self.heart.mapToGlobal(pos))
+
+    def _change_client_id(self):
+        if self._ask_client_id():
+            self._spotify()
+            self._sp_check()
+
+    def _spotify_logout(self):
+        if self.sp is not None:
+            self.sp_jobs.put(self.sp.logout)  # po bieżącej operacji, żeby jej nie przerwać w połowie
+        self.settings.setValue("spotify/refresh_token", "")
+        self.heart.set_liked(False, animate=False)
+        self._flash("WYLOGOWANO ZE SPOTIFY")
+
+    def _set_song_key(self, key):
+        if key == self.song_key:
+            return
+        self.song_key = key
+        self.heart.setEnabled(key is not None)
+        self.heart.set_liked(False, animate=False)
+        self._sp_check()
+
+    def _sp_check(self):
+        """Czy grany utwór już jest w Polubionych – tylko po zalogowaniu (bez otwierania przeglądarki)."""
+        sp, key = self._spotify(), self.song_key
+        if sp is None or key is None or not sp.logged_in:
+            return
+
+        def job():
+            try:
+                track = sp.find_track(*key, interactive=False)
+                liked = bool(track) and sp.is_saved(track["uri"], interactive=False)
+            except Exception:
+                return  # sprawdzenie to tylko podpowiedź – błędy pokazuje dopiero kliknięcie
+            self.bus.spotify.emit({"key": key, "liked": liked})
+        self.sp_jobs.put(job)
+
+    def like(self):
+        """Dodaje grany utwór do Polubionych (albo usuwa, gdy serce jest już pełne)."""
+        key = self.song_key
+        if key is None or self.heart.busy:
+            return
+        sp = self._spotify(ask=True)
+        if sp is None:
+            return
+        on = not self.heart.liked
+        self.heart.set_busy(True)
+        if not sp.logged_in:
+            self._flash("ZALOGUJ SIĘ DO SPOTIFY W PRZEGLĄDARCE…", ms=spotify.LOGIN_TIMEOUT * 1000)
+
+        def job():
+            res = {"key": key, "done": True}
+            try:
+                track = sp.find_track(*key)
+                if track is None:
+                    res.update(error=True, msg=f"Nie znaleziono na Spotify: {key[0]} – {key[1]}")
+                else:
+                    (sp.save if on else sp.remove)(track["uri"])
+                    name = f"{track['artists']} – {track['name']}"
+                    res.update(liked=on, msg=("Dodano do Polubionych: " if on else "Usunięto z Polubionych: ") + name)
+            except spotify.SpotifyError as e:
+                res.update(error=True, msg=str(e))
+            except Exception as e:
+                res.update(error=True, msg=f"Spotify: {e}")
+            self.bus.spotify.emit(res)
+        self.sp_jobs.put(job)
+
+    def _sp_worker(self):
+        while True:
+            job = self.sp_jobs.get()
+            try:
+                job()
+            except Exception:
+                pass
+
+    def on_spotify(self, res):
+        if res.get("done"):
+            self.heart.set_busy(False)
+        if res.get("key") == self.song_key and "liked" in res:
+            self.heart.set_liked(res["liked"], animate=bool(res.get("done")))
+        if res.get("msg"):
+            self._flash(res["msg"].upper(), error=res.get("error", False))
+            self.heart.setToolTip(res["msg"])
+
+    def _flash(self, text, error=False, ms=5000):
+        self.flash_text = text
+        self.status_lbl.setText(text)
+        self.status_lbl.set_color(ACCENT if error else SPOTIFY)
+        self.flash_timer.start(ms)
+
+    def _unflash(self):
+        if self.status_lbl.text() == self.flash_text:  # nie nadpisuj komunikatu, który pojawił się w międzyczasie
+            text, color = STATUS[self.state]
+            self.status_lbl.setText(text)
+            self.status_lbl.set_color(color)
+        self.flash_text = None
 
     def closeEvent(self, e):
         self.player.stop()
