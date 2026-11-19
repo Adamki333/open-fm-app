@@ -192,8 +192,12 @@ class Spotify:
                 self.access_token = ""
                 return self._api(method, path, params, interactive, retry=False)
             if e.code == 403:
-                raise SpotifyError("Spotify odmówił dostępu – dodaj swoje konto w „User Management” "
-                                   "aplikacji na developer.spotify.com.")
+                why = _detail(e)
+                if "scope" in why.lower():  # token bez potrzebnego uprawnienia – zaloguj od nowa
+                    self.logout()
+                    raise SpotifyError("Spotify: brak uprawnień – kliknij serce jeszcze raz, żeby zalogować się ponownie.")
+                raise SpotifyError(f"Spotify odmówił dostępu ({why}) – sprawdź, czy Twoje konto jest w „User "
+                                   "Management” aplikacji na developer.spotify.com.")
             if e.code == 429:
                 raise SpotifyError("Spotify: za dużo zapytań – spróbuj za chwilę.")
             raise SpotifyError(f"Spotify: błąd {e.code} ({_detail(e)}).")
@@ -213,8 +217,8 @@ class Spotify:
         clean = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", title).strip() or title  # bez „(Radio Edit)” itp.
         found = None
         for q, strict in ((f'track:"{clean}" artist:"{main}"', False), (f"{main} {clean}", True)):
-            res = self._api("GET", "/search", {"q": q, "type": "track", "limit": 10, "market": "from_token"},
-                            interactive) or {}
+            # bez market=from_token – ten wymaga dodatkowego uprawnienia user-read-private (inaczej 403)
+            res = self._api("GET", "/search", {"q": q, "type": "track", "limit": 10}, interactive) or {}
             items = [t for t in (res.get("tracks") or {}).get("items") or [] if t]
             found = self._pick(items, artist, clean, strict)
             if found:
