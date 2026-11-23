@@ -56,10 +56,15 @@ wszystkie stacje, z Twoimi Polubionymi:
 
 - zielona plakietka **♥ TERAZ** – stacja gra właśnie utwór z Twoich Polubionych (tytuł też jest zielony),
 - **♥ ZA CHWILĘ** – polubiony utwór jest w kolejce najbliższych 3 utworów,
-- **TWÓJ WYKONAWCA** – gra wykonawca, którego masz w Polubionych.
+- **TWÓJ WYKONAWCA** – gra wykonawca, którego masz w Polubionych,
+- **CZĘSTO TWOJE** – teraz nic nie pasuje, ale z historii wynika, że stacja często gra Twoje Polubione
+  albo Twoich wykonawców (razem co najmniej 25% utworów).
 
 Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” zostawia tylko pasujące stacje,
-od najlepszego dopasowania, a gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
+od najlepszego dopasowania. Punkty: polubiony utwór teraz 3, Twój wykonawca teraz 1,5, każdy polubiony utwór
+w kolejce 1, każdy Twój wykonawca w kolejce 0,4, a z historii 3 × udział Polubionych + 2 × udział Twoich
+wykonawców. Historię okienko zapisuje samo, póki jest otwarte (`%APPDATA%\OpenFM\historia.sqlite`, ta sama baza
+co `collector.py`); stacja wchodzi do niej po 30 zapisanych utworach, czyli po ok. 2 h działania. Gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
 informuje. Lista Polubionych jest zapamiętywana w `%APPDATA%\OpenFM\liked.json` i odświeżana co 12 h;
 polubienie albo usunięcie utworu sercem działa od razu. Serce jest pełne także wtedy, gdy w Polubionych
 masz inną wersję utworu (np. albumową zamiast singla) – kliknięcie usuwa właśnie tę wersję.

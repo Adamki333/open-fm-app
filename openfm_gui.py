@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMenu,
                                QPushButton, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
+import collector
 import openfm
 import spotify
 
@@ -63,7 +64,9 @@ ROLE_SONG = Qt.UserRole + 2
 ROLE_PLAYING = Qt.UserRole + 3
 ROLE_FAV = Qt.UserRole + 4  # ulubiona – według tego sortowana jest lista (ulubione na górze)
 ROLE_MATCH = Qt.UserRole + 5  # dopasowanie do Polubionych na Spotify: [punkty, rodzaj, opis] albo None
-MATCH_PILLS = {"now": "♥  TERAZ", "soon": "♥  ZA CHWILĘ", "artist": "TWÓJ WYKONAWCA"}
+MATCH_PILLS = {"now": "♥  TERAZ", "soon": "♥  ZA CHWILĘ", "artist": "TWÓJ WYKONAWCA", "hist": "CZĘSTO TWOJE"}
+HISTORY_EVERY = 30  # s – co ile odczyt trafia do historii (kolejka obejmuje ok. 12 min, więc nic nie umyka)
+HISTORY_SCORE_EVERY = 600  # s – co ile przeliczany jest ranking z historii
 
 # ---------- equalizer ----------
 
@@ -246,6 +249,7 @@ class Bus(QObject):
     spotify = Signal(object)  # wynik operacji na Spotify (dict)
     sp_token = Signal(str)  # nowy token odświeżania Spotify – do zapisania w ustawieniach
     liked = Signal(object)  # Polubione ze Spotify: [[artyści], tytuł]
+    history = Signal(object)  # historia stacji pod Polubione: {id: (utworów, % Polubionych, % Twoich wykonawców)}
 
 
 class Player:
@@ -1711,6 +1715,8 @@ class Window(QMainWindow):
         self.liked_path = Path(self.settings.fileName()).with_name("liked.json")  # wspólne z collector.py
         self.liked_loading = False
         self.last_liked_flash = 0.0
+        self.hist = {}  # id stacji (int) -> (utworów, % Polubionych, % Twoich wykonawców)
+        self.history_dirty = False  # przelicz historię przy najbliższym odczycie (np. po wczytaniu Polubionych)
         self.row_ticker = Ticker(self, self._tick_row, fps=30)  # słupki przy granej stacji
         self._build(gains)
         self._fill_devices()
@@ -1721,7 +1727,7 @@ class Window(QMainWindow):
         for sig, slot in ((self.bus.status, self.on_status), (self.bus.error, self.on_error),
                           (self.bus.stations, self.on_stations), (self.bus.playlists, self.on_playlists),
                           (self.bus.fatal, self.on_fatal), (self.bus.spotify, self.on_spotify),
-                          (self.bus.sp_token, self._sp_save_token), (self.bus.liked, self.on_liked)):
+                          (self.bus.sp_token, self._sp_save_token), (self.bus.liked, self.on_liked), (self.bus.history, self.on_history)):
             sig.connect(slot)
         self.flash_timer = QTimer(self, singleShot=True)  # chwilowy komunikat w miejscu statusu
         self.flash_timer.timeout.connect(self._unflash)
@@ -2020,6 +2026,7 @@ class Window(QMainWindow):
             return
         first = self.liked is None
         self.liked = spotify.LikedIndex(tracks)
+        self.history_dirty = True
         self._update_matches(notify=not first)
         self._sp_check()
         if self.you_btn.isChecked():
@@ -2036,7 +2043,15 @@ class Window(QMainWindow):
         for sid, it in self.items.items():
             entry = self.playlists.get(sid) or {}
             score, kind, why = spotify.recommend(self.liked, entry.get("currentSong"), entry.get("playlist"))
-            val = [round(score, 2), kind, why] if score > 0 else None
+            h = self.hist.get(int(sid))
+            if h:  # historia stacji: jak często grała Twoje Polubione i Twoich wykonawców
+                n, ps, pa = h
+                score += collector.history_bonus(ps, pa)
+                why = "\n".join(x for x in (why, f"Historia ({n} zapisanych utworów): {ps:.0%} z Twoich Polubionych, "
+                                                  f"{pa:.0%} od Twoich wykonawców") if x)
+                if kind in (None, "queue") and ps + pa >= collector.HISTORY_FIT:
+                    kind = "hist"
+            val = [round(score, 2), kind, why] if kind is not None else None
             old = it.data(ROLE_MATCH)
             old = list(old) if old else None
             if val != old:
@@ -2054,6 +2069,10 @@ class Window(QMainWindow):
             s = self.by_id[fresh[0]]
             song = openfm.now_playing(self.playlists, s)
             self._flash(f"♥ TWÓJ POLUBIONY NA „{s['name'].upper()}”: {song.upper()}", color=SPOTIFY, ms=7000)
+
+    def on_history(self, scores):
+        self.hist = scores
+        self._update_matches(notify=False)
 
     def _clear_matches(self):
         self.liked = None
@@ -2174,11 +2193,36 @@ class Window(QMainWindow):
         self.bus.stations.emit(stations)
         ev = threading.Event()
         tracker = openfm.SongTracker()
+        db = self._history_db(stations)
+        saved_at = scored_at = 0.0
         while True:
             data = tracker.filter(openfm.load_playlists())
             if data:
                 self.bus.playlists.emit(data)
+            now = time.monotonic()
+            if db is not None and data and now - saved_at >= HISTORY_EVERY:
+                saved_at = now
+                try:
+                    collector.collect(db, data)
+                except Exception:
+                    pass  # historia to dodatek – błąd zapisu nie może zatrzymać odświeżania listy
+            liked = self.liked
+            if db is not None and liked is not None and (self.history_dirty or now - scored_at >= HISTORY_SCORE_EVERY):
+                self.history_dirty, scored_at = False, now
+                try:
+                    self.bus.history.emit(collector.history_scores(db, liked))
+                except Exception:
+                    pass
             ev.wait(openfm.POLL_SECONDS)
+
+    def _history_db(self, stations):
+        """Baza historii (ta sama co collector.py) – w folderze ustawień okienka."""
+        try:
+            db = collector.connect(self.liked_path.with_name("historia.sqlite"))
+            collector.save_stations(db, stations)
+            return db
+        except Exception:
+            return None
 
     def on_stations(self, stations):
         # stacje premium (wymagają konta w Open FM) są ukryte – nie ma ich na liście ani w „Dla Ciebie”

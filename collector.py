@@ -78,10 +78,12 @@ def connect(path):
     return db
 
 
-def save_stations(db):
+def save_stations(db, stations=None):
+    """Nazwy stacji do bazy – z podanej listy (okienko ma ją już wczytaną) albo pobrane z API."""
     now = int(time.time())
-    rows = [(s["id"], s["name"], s["slug"], int(bool(s.get("premium"))), now)
-            for s in get_json(f"{API}/radio/stations").values()]
+    if stations is None:
+        stations = get_json(f"{API}/radio/stations").values()
+    rows = [(s["id"], s["name"], s["slug"], int(bool(s.get("premium"))), now) for s in stations]
     with db:
         db.executemany("INSERT OR REPLACE INTO stations VALUES (?, ?, ?, ?, ?)", rows)
     return len(rows)
@@ -113,9 +115,11 @@ def new_plays(window, old, prev):
     return [(cur, False)], True  # przerwa w odczytach albo stacja bez kolejki
 
 
-def collect(db):
-    """Jeden odczyt wszystkich stacji. Zwraca liczbę dopisanych utworów."""
-    data = get_json(f"{API}/radio/playlist")
+def collect(db, data=None):
+    """Jeden odczyt wszystkich stacji (data – gotowa odpowiedź /radio/playlist, np. z okienka).
+    Zwraca liczbę dopisanych utworów."""
+    if data is None:
+        data = get_json(f"{API}/radio/playlist")
     now = int(time.time())
     states = {sid: (json.loads(w), p) for sid, w, p in db.execute("SELECT station_id, window, prev FROM state")}
     added = 0
@@ -251,7 +255,16 @@ class Liked(spotify.LikedIndex):
         super().__init__(tracks)
 
 
-def history_scores(db, liked, min_plays):
+def history_bonus(ps, pa):
+    """Punkty za historię stacji (udział utworów z Polubionych i od Twoich wykonawców, 0…1).
+    Polubiony utwór liczy się w obu udziałach, więc waży więcej niż sam wykonawca."""
+    return 3 * ps + 2 * pa
+
+
+HISTORY_FIT = .25  # od takiego udziału (Polubione + Twoi wykonawcy) stacja jest „Dla Ciebie” nawet bez trafienia teraz
+
+
+def history_scores(db, liked, min_plays=MIN_PLAYS):
     """{id stacji: (utworów, % z Polubionych, % od Twoich wykonawców)} dla stacji z min. min_plays utworami."""
     stats = {}
     rows = db.execute("SELECT station_id, artist, title, COUNT(*) FROM plays WHERE artist != '' "
@@ -268,8 +281,7 @@ def history_scores(db, liked, min_plays):
 def ranking(db, min_plays, top, refresh):
     liked = Liked(refresh)
     scores = history_scores(db, liked, min_plays)
-    # utwór z Polubionych liczy się podwójnie (jest też od Twojego wykonawcy)
-    ranked = sorted(((sid, *v) for sid, v in scores.items()), key=lambda r: r[2] + r[3], reverse=True)
+    ranked = sorted(((sid, *v) for sid, v in scores.items()), key=lambda r: history_bonus(r[2], r[3]), reverse=True)
     names = dict(db.execute("SELECT id, name FROM stations"))
     skipped = db.execute("SELECT COUNT(DISTINCT station_id) FROM plays").fetchone()[0] - len(ranked)
 
@@ -322,7 +334,7 @@ def now_report(db, liked, data, top, min_plays, hist=None):
             why.append(f"w kolejce {soon_artists}× Twój wykonawca")
         if int(sid) in hist:
             n, ps, pa = hist[int(sid)]
-            score += 2 * (ps + pa)
+            score += history_bonus(ps, pa)
             why.append(f"historia: {ps:.0%} Polubionych, {pa:.0%} Twoich wykonawców")
         if score > 0:
             recs.append((score, label, slug, cur[2], why))
