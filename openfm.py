@@ -98,7 +98,7 @@ def load_stations():
 
 
 def load_playlists():
-    """{station_id(str): {"currentSong": {...}, "playlist": [poprzednie utwory]}}"""
+    """{station_id(str): {"currentSong": {...}, "playlist": [3 następne utwory w kolejce]}}"""
     try:
         return get_json(f"{API}/radio/playlist")
     except Exception:
@@ -206,12 +206,11 @@ class SongWatcher(threading.Thread):
         data = self.tracker.filter(load_playlists()).get(str(self.station["id"])) or {}
         song = (data.get("currentSong") or {}).get("string")
         if song and song != self.last:
-            if self.last is None:  # pierwszy odczyt – pokaż też kilka poprzednich
-                prev = [p["string"] for p in data.get("playlist", []) if p.get("string")]
-                if prev:
-                    print("  Wcześniej: " + "  |  ".join(prev), flush=True)
             self.last = song
             print(f"  {time.strftime('%H:%M')}  ♪ {song}", flush=True)
+            nxt = [p["string"] for p in data.get("playlist", []) if p.get("string")]
+            if nxt:  # "playlist" w API to kolejka następnych utworów, nie historia
+                print("         Za chwilę: " + "  |  ".join(nxt), flush=True)
 
     def stop(self):
         self.stop_event.set()

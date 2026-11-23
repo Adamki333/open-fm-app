@@ -48,6 +48,7 @@ TEXT, MUTED = "#f3f3f5", "#8d8d99"
 ACCENT, ACCENT_HI = "#ef0025", "#ff2a4a"
 DOT_IDLE, DOT_PULSE = "#6b6b6b", "#d8d8d8"
 SPOTIFY = "#1ed760"
+FAV = ACCENT_HI  # ikonka zapisanej (ulubionej) stacji
 FONT = "Segoe UI"
 
 STATUS = {
@@ -60,6 +61,7 @@ STATUS = {
 ROLE_STATION = Qt.UserRole + 1
 ROLE_SONG = Qt.UserRole + 2
 ROLE_PLAYING = Qt.UserRole + 3
+ROLE_FAV = Qt.UserRole + 4  # ulubiona – według tego sortowana jest lista (ulubione na górze)
 
 # ---------- equalizer ----------
 
@@ -674,6 +676,50 @@ class HeartButton(QAbstractButton):
         p.drawPath(path)
 
 
+def bookmark_path(c, s):
+    """Zakładka (wstążka z wcięciem na dole) wokół punktu c, wysokość ok. 2s."""
+    hw, top, bottom, notch = s * .62, c.y() - s * .92, c.y() + s * .95, c.y() + s * .42
+    path = QPainterPath(QPointF(c.x() - hw, bottom))
+    path.lineTo(QPointF(c.x() - hw, top + s * .18))
+    path.quadTo(QPointF(c.x() - hw, top), QPointF(c.x() - hw + s * .18, top))
+    path.lineTo(QPointF(c.x() + hw - s * .18, top))
+    path.quadTo(QPointF(c.x() + hw, top), QPointF(c.x() + hw, top + s * .18))
+    path.lineTo(QPointF(c.x() + hw, bottom))
+    path.lineTo(QPointF(c.x(), notch))
+    path.closeSubpath()
+    return path
+
+
+def draw_bookmark(p, c, s, m, color, width=1.7):
+    """Ikonka zakładki: m = 0 – sam kontur (niezapisana), m = 1 – wypełniona (zapisana);
+    wartości pośrednie – wypełnienie podnosi się od dołu."""
+    path = bookmark_path(c, s)
+    if m > 0:
+        r = path.boundingRect()
+        p.save()
+        p.setClipRect(QRectF(r.left() - 2, r.bottom() - r.height() * m, r.width() + 4, r.height() * m + 2))
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawPath(path)
+        p.restore()
+    pen = QPen(color, width)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+
+
+def bookmark_icon(m, color, size=40):
+    """Pixmapa z zakładką (do przycisku filtra)."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    draw_bookmark(p, QPointF(size / 2, size / 2), size * .38, m, QColor(color), width=size / 14)
+    p.end()
+    return pm
+
+
 class SpotifyDialog(QDialog):
     """Jednorazowa konfiguracja: Client ID własnej aplikacji Spotify."""
 
@@ -869,6 +915,40 @@ class StationDelegate(QStyledItemDelegate):
             p.setBrush(QColor(ACCENT))
             p.drawEllipse(QPointF(x + 3, cy), 3.5, 3.5)
 
+    @staticmethod
+    def icon_rect(rect):
+        """Pole zakładki „ulubiona” przy prawej krawędzi wiersza."""
+        r = QRectF(rect).adjusted(2, 2, -2, -2)
+        return QRectF(r.right() - 42, r.center().y() - 16, 32, 32)
+
+    def _bookmark(self, p, rect, sid, hov):
+        v = self.view
+        fav = sid in v.favs
+        over = v.icon_hover == sid
+        vis = 1.0 if fav else hov * (.45 + .55 * over)
+        pop = v.fx_phase(sid, "pop")  # 0…1 po zapisaniu / usunięciu, inaczej None
+        if vis <= 0 and pop is None:
+            return
+        r = self.icon_rect(rect)
+        c = r.center()
+        if over:  # okrągłe tło pod kursorem
+            p.setPen(Qt.NoPen)
+            p.setBrush(alpha("#ffffff", .07))
+            p.drawEllipse(c, 15, 15)
+        s = 8.0
+        m = 1.0 if fav else 0.0
+        if pop is not None:
+            m = smoothstep(min(1.0, pop * 1.5))
+            m = m if fav else 1 - m  # wypełnienie podnosi się / opada
+            s *= 1 + .35 * math.sin(math.pi * min(1.0, pop * 1.4)) * (1 - pop)  # podskok
+            if fav:  # przy zapisaniu od ikonki rozchodzi się pierścień
+                k = 1 - (1 - pop) ** 3
+                p.setPen(QPen(alpha(FAV, .55 * (1 - pop)), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(c, 6 + 14 * k, 6 + 14 * k)
+        p.setOpacity(p.opacity() * (1.0 if pop is not None else vis))
+        draw_bookmark(p, c, s, m, QColor(FAV) if fav else mix(MUTED, TEXT, over))
+
     def paint(self, p, opt, idx):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
@@ -878,16 +958,47 @@ class StationDelegate(QStyledItemDelegate):
             p.translate(24 * (1 - a), 0)
         r = QRectF(opt.rect).adjusted(2, 2, -2, -2)
         playing = bool(idx.data(ROLE_PLAYING))
-        if opt.state & QStyle.State_Selected:
-            fill = ROW_SEL
-        elif opt.state & QStyle.State_MouseOver:
-            fill = PANEL_HI
-        else:
-            fill = None
-        if fill:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(fill))
-            p.drawRoundedRect(r, 10, 10)
+        station = idx.data(ROLE_STATION)
+        sid = str(station["id"])
+        v = self.view
+        # podświetlenia i wciśnięcie płynnie dochodzą do stanu z Qt (animuje je StationList)
+        hov = v.fx_track(sid, "hover", bool(opt.state & QStyle.State_MouseOver))
+        sel = v.fx_track(sid, "sel", bool(opt.state & QStyle.State_Selected))
+        press = v.fx_value(sid, "press")
+        if press > 0:  # wiersz lekko się „wciska”
+            k = 1 - .025 * press
+            p.translate(r.center())
+            p.scale(k, k)
+            p.translate(-r.center())
+        shape = QPainterPath()
+        shape.addRoundedRect(r, 10, 10)
+        p.setPen(Qt.NoPen)
+        if hov > 0:
+            p.setBrush(alpha(PANEL_HI, hov))
+            p.drawPath(shape)
+        if sel > 0:
+            p.setBrush(alpha(ROW_SEL, sel))
+            p.drawPath(shape)
+            bar = (r.height() - 20) * smoothstep(sel)  # czerwony pasek przy zaznaczonym wierszu
+            p.setBrush(alpha(ACCENT, sel))
+            p.drawRoundedRect(QRectF(r.left() + 3, r.center().y() - bar / 2, 3, bar), 1.5, 1.5)
+        glow = v.fx_phase(sid, "glow")  # rozbłysk wiersza po przeniesieniu (ulubione)
+        if glow is not None:
+            p.setBrush(alpha(FAV, .16 * (1 - glow)))
+            p.drawPath(shape)
+        rip = v.fx_ripple(sid)  # fala od miejsca kliknięcia
+        if rip is not None:
+            k, pt = rip
+            e = 1 - (1 - k) ** 3
+            p.save()
+            p.setClipPath(shape)
+            g = QRadialGradient(pt, max(1.0, r.width() * 1.05 * e))
+            g.setColorAt(0, alpha(ACCENT, .30 * (1 - k)))
+            g.setColorAt(.8, alpha(ACCENT, .16 * (1 - k)))
+            g.setColorAt(1, alpha(ACCENT, 0))
+            p.setBrush(g)
+            p.drawEllipse(pt, r.width() * 1.05 * e, r.width() * 1.05 * e)
+            p.restore()
 
         x = r.left() + 16
         if playing:  # znacznik granej stacji
@@ -895,7 +1006,6 @@ class StationDelegate(QStyledItemDelegate):
         x += 16
 
         name_w = min(320.0, r.width() * .42)
-        station = idx.data(ROLE_STATION)
         name_font = QFont(self.NAME_FONT)
         name_font.setBold(playing)
         p.setFont(name_font)
@@ -921,28 +1031,44 @@ class StationDelegate(QStyledItemDelegate):
             p.setFont(self.SONG_FONT)
             p.setPen(QColor(MUTED if not playing else TEXT))
             sx = x + name_w + 12
-            text = QFontMetrics(self.SONG_FONT).elidedText("♪  " + song, Qt.ElideRight,
-                                                           int(r.right() - 16 - sx))
-            p.drawText(QRectF(sx, r.top(), r.right() - 16 - sx, r.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+            end = r.right() - 50  # miejsce na zakładkę
+            text = QFontMetrics(self.SONG_FONT).elidedText("♪  " + song, Qt.ElideRight, int(end - sx))
+            p.drawText(QRectF(sx, r.top(), end - sx, r.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+        self._bookmark(p, opt.rect, sid, hov)
         p.restore()
 
 
 class StationFilter(QSortFilterProxyModel):
-    """Filtr po nazwie lub slugu – działa bez polskich znaków ('zlote' znajdzie 'Złote')."""
+    """Filtr po nazwie lub slugu – działa bez polskich znaków ('zlote' znajdzie 'Złote').
+    Ulubione są na górze (w kolejności alfabetycznej), fav_only – tylko ulubione."""
 
     def __init__(self):
         super().__init__()
         self.q = ""
+        self.fav_only = False
 
     def set_query(self, text):
         self.q = openfm.norm(text.strip())
         self.invalidateFilter()
 
+    def set_fav_only(self, on):
+        self.fav_only = on
+        self.invalidateFilter()
+
     def filterAcceptsRow(self, row, parent):
+        idx = self.sourceModel().index(row, 0, parent)
+        if self.fav_only and not idx.data(ROLE_FAV):
+            return False
         if not self.q:
             return True
-        s = self.sourceModel().index(row, 0, parent).data(ROLE_STATION)
+        s = idx.data(ROLE_STATION)
         return self.q in openfm.norm(s["name"]) or self.q in s["slug"]
+
+    def lessThan(self, left, right):
+        lf, rf = bool(left.data(ROLE_FAV)), bool(right.data(ROLE_FAV))
+        if lf != rf:
+            return lf
+        return left.row() < right.row()
 
 
 class SearchEdit(QLineEdit):
@@ -958,18 +1084,138 @@ class SearchEdit(QLineEdit):
 
 
 class StationList(QListView):
+    """Lista stacji: jedno kliknięcie gra stację (picked), kliknięcie zakładki – ulubiona (save_clicked).
+    Animuje interakcje z wierszami: płynne podświetlenie i zaznaczenie, wciśnięcie, falę od kliknięcia,
+    wypełnianie zakładki i rozbłysk wiersza (efekty liczone tu, rysowane w StationDelegate)."""
     top_up = Signal()
+    picked = Signal(object)  # QModelIndex
+    save_clicked = Signal(object)  # QModelIndex
     INTRO, STAGGER = .45, .035  # s animacji jednego wiersza, s opóźnienia na kolejny wiersz
+    TAU = {"hover": .07, "sel": .09, "press": .05}  # s – stała czasowa dochodzenia do stanu
+    LIFE = {"ripple": .6, "pop": .55, "glow": 1.1}  # s trwania efektów jednorazowych
 
     def __init__(self):
         super().__init__()
         self.intro_t = None
         self.ticker = Ticker(self, self._tick)
+        self.favs = set()  # id ulubionych (str) – wspólny zbiór z oknem
+        self.fx = {}  # id stacji -> {"hover": [wartość, cel], …, "ripple": (t0, punkt), "pop": t0, "glow": t0}
+        self.icon_hover = None  # id stacji, nad której zakładką jest kursor
+        self._press = None  # (id, czy na zakładce)
+        self._last = time.monotonic()
+
+    # --- efekty ---
+
+    def _fx(self, sid):
+        return self.fx.setdefault(sid, {})
+
+    def fx_track(self, sid, key, on):
+        """Zwraca bieżącą wartość key (0…1) i ustawia jej cel; pierwszy odczyt – bez animacji."""
+        d = self._fx(sid)
+        target = 1.0 if on else 0.0
+        if key not in d:
+            d[key] = [target, target]
+        elif d[key][1] != target:
+            d[key][1] = target
+            self._wake()
+        return d[key][0]
+
+    def fx_value(self, sid, key):
+        v = self.fx.get(sid, {}).get(key)
+        return v[0] if v else 0.0
+
+    def _set(self, sid, key, target):
+        d = self._fx(sid)
+        d.setdefault(key, [0.0, 0.0])[1] = float(target)
+        self._wake()
+
+    def _once(self, sid, key, value):
+        self._fx(sid)[key] = value
+        self._wake()
+
+    def fx_phase(self, sid, key):
+        """0…1 – postęp jednorazowego efektu key albo None, gdy nie trwa."""
+        t0 = self.fx.get(sid, {}).get(key)
+        if t0 is None:
+            return None
+        k = (time.monotonic() - t0) / self.LIFE[key]
+        return k if k < 1 else None
+
+    def fx_ripple(self, sid):
+        r = self.fx.get(sid, {}).get("ripple")
+        if r is None:
+            return None
+        k = (time.monotonic() - r[0]) / self.LIFE["ripple"]
+        if k >= 1:
+            return None
+        idx = self._index_of(sid)
+        if idx is None:
+            return None
+        return k, QPointF(self.visualRect(idx).topLeft()) + r[1]  # punkt względem wiersza
+
+    def ripple(self, idx, pos=None):
+        rect = self.visualRect(idx)
+        pt = QPointF(pos) if pos is not None else QPointF(rect.center())
+        self._once(self._sid(idx), "ripple", (time.monotonic(), pt - QPointF(rect.topLeft())))
+
+    def pop(self, sid):
+        self._once(sid, "pop", time.monotonic())
+
+    def glow(self, sid):
+        self._once(sid, "glow", time.monotonic())
+
+    def _sid(self, idx):
+        return str(idx.data(ROLE_STATION)["id"])
+
+    def _index_of(self, sid):
+        m = self.model()
+        for r in range(m.rowCount()):
+            i = m.index(r, 0)
+            if self._sid(i) == sid:
+                return i
+        return None
+
+    def _wake(self):
+        if not self.ticker.timer.isActive():
+            self._last = time.monotonic()
+        self.ticker.run(True)
+
+    def _busy(self):
+        now = time.monotonic()
+        for d in self.fx.values():
+            for key, v in d.items():
+                if isinstance(v, list):
+                    if v[0] != v[1]:
+                        return True
+                else:
+                    t0 = v[0] if isinstance(v, tuple) else v
+                    if now - t0 < self.LIFE[key]:
+                        return True
+        return False
+
+    def _tick(self):
+        now = time.monotonic()
+        dt, self._last = min(.1, now - self._last), now
+        for d in self.fx.values():
+            for key, v in d.items():
+                if isinstance(v, list) and v[0] != v[1]:
+                    v[0] += (v[1] - v[0]) * (1 - math.exp(-dt / self.TAU[key]))
+                    if abs(v[1] - v[0]) < .01:
+                        v[0] = v[1]
+        if self.intro_t is not None:
+            rows = self.viewport().height() / StationDelegate.ROW + 1
+            if now - self.intro_t > self.INTRO + rows * self.STAGGER:
+                self.intro_t = None
+        if self.intro_t is None and not self._busy():
+            self.ticker.run(False)
+        self.viewport().update()
+
+    # --- kaskada po wczytaniu ---
 
     def intro(self):
         """Wiersze widoczne na ekranie pojawiają się kaskadą."""
         self.intro_t = time.monotonic()
-        self.ticker.run(True)
+        self._wake()
 
     def reveal(self, top):
         if self.intro_t is None:
@@ -978,12 +1224,72 @@ class StationList(QListView):
         x = max(0.0, min(1.0, x))
         return 1 - (1 - x) ** 3
 
-    def _tick(self):
-        rows = self.viewport().height() / StationDelegate.ROW + 1
-        if time.monotonic() - self.intro_t > self.INTRO + rows * self.STAGGER:
-            self.intro_t = None
-            self.ticker.run(False)
+    # --- mysz i klawiatura ---
+
+    def _hit(self, pos):
+        """(indeks, czy na zakładce) pod kursorem."""
+        idx = self.indexAt(pos)
+        if not idx.isValid():
+            return None, False
+        return idx, StationDelegate.icon_rect(self.visualRect(idx)).contains(QPointF(pos))
+
+    def mousePressEvent(self, e):
+        idx, on_icon = self._hit(e.position().toPoint())
+        if idx is None or e.button() != Qt.LeftButton:
+            super().mousePressEvent(e)
+            return
+        sid = self._sid(idx)
+        self._press = (sid, on_icon)
+        if on_icon:  # zakładka nie zaznacza wiersza
+            e.accept()
+            return
+        self._set(sid, "press", 1)
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        _, on_icon = self._hit(e.position().toPoint())
+        if on_icon:  # szybkie dwa kliknięcia ikonki = dwa przełączenia, nie odtwarzanie
+            self.mousePressEvent(e)
+            return
+        super().mouseDoubleClickEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        press, self._press = self._press, None
+        pos = e.position().toPoint()
+        idx, on_icon = self._hit(pos)
+        if press is not None:
+            self._set(press[0], "press", 0)
+        if press is None or e.button() != Qt.LeftButton or idx is None or self._sid(idx) != press[0]:
+            super().mouseReleaseEvent(e)
+            return
+        if press[1]:
+            if on_icon:
+                self.save_clicked.emit(idx)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+        self.ripple(idx, pos)
+        self.picked.emit(idx)
+
+    def mouseMoveEvent(self, e):
+        idx, on_icon = self._hit(e.position().toPoint())
+        over = self._sid(idx) if idx is not None and on_icon else None
+        if over != self.icon_hover:
+            self.icon_hover = over
+            self.viewport().update()
+        hand = Qt.PointingHandCursor if idx is not None else Qt.ArrowCursor  # wiersz = przycisk
+        if self.viewport().cursor().shape() != hand:
+            self.viewport().setCursor(hand)
+        if self._press and not self._press[1] and (idx is None or self._sid(idx) != self._press[0]):
+            self._set(self._press[0], "press", 0)  # przeciągnięcie poza wiersz – puść wciśnięcie
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self.icon_hover = None
+        if self._press:
+            self._set(self._press[0], "press", 0)
         self.viewport().update()
+        super().leaveEvent(e)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Up and self.currentIndex().row() <= 0:
@@ -1189,6 +1495,7 @@ class Window(QMainWindow):
         except Exception:
             gains = PRESETS[DEFAULT_PRESET]
 
+        self.favs = set(str(self.settings.value("favorites/ids", "") or "").split())  # id ulubionych stacji
         self.row_ticker = Ticker(self, self._tick_row, fps=30)  # słupki przy granej stacji
         self._build(gains)
         self._fill_devices()
@@ -1209,6 +1516,7 @@ class Window(QMainWindow):
         self.eq_timer = QTimer(self, singleShot=True, interval=80)  # nie zasypuj mpv podczas przeciągania suwaka
         self.eq_timer.timeout.connect(self._apply_eq_live)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
+        QShortcut(QKeySequence("Ctrl+D"), self, activated=self._fav_shortcut)
         if autoload:
             threading.Thread(target=self._load, daemon=True).start()
 
@@ -1271,6 +1579,16 @@ class Window(QMainWindow):
         self.device_box.about_to_open.connect(self._refresh_devices)
         self.device_box.activated.connect(self._device_picked)
         bar.addWidget(self.device_box)
+        self.fav_btn = QPushButton("  Ulubione", objectName="eqbtn")
+        icon = QIcon(bookmark_icon(0, TEXT))
+        icon.addPixmap(bookmark_icon(1, ACCENT_HI), QIcon.Normal, QIcon.On)
+        self.fav_btn.setIcon(icon)
+        self.fav_btn.setCheckable(True)
+        self.fav_btn.setCursor(Qt.PointingHandCursor)
+        self.fav_btn.setToolTip("Pokaż tylko ulubione stacje (zakładka przy stacji albo Ctrl+D)")
+        self.fav_btn.setChecked(str(self.settings.value("favorites/only", "false")).lower() == "true")
+        self.fav_btn.toggled.connect(self._fav_only)
+        bar.addWidget(self.fav_btn)
         self.eq_btn = QPushButton("Equalizer", objectName="eqbtn")
         self.eq_btn.setCheckable(True)
         self.eq_btn.setCursor(Qt.PointingHandCursor)
@@ -1287,7 +1605,10 @@ class Window(QMainWindow):
         self.model = QStandardItemModel(self)
         self.proxy = StationFilter()
         self.proxy.setSourceModel(self.model)
+        self.proxy.fav_only = self.fav_btn.isChecked()
+        self.proxy.sort(0)  # ulubione na górze; sortowanie odświeża się samo po zmianie ROLE_FAV
         self.view = StationList()
+        self.view.favs = self.favs
         self.view.setModel(self.proxy)
         self.delegate = StationDelegate(self.view)
         self.view.setItemDelegate(self.delegate)
@@ -1296,7 +1617,9 @@ class Window(QMainWindow):
         self.view.setEditTriggers(QListView.NoEditTriggers)
         self.view.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.view.viewport().setAutoFillBackground(False)
-        self.view.activated.connect(lambda i: self.play(i.data(ROLE_STATION)))
+        self.view.picked.connect(lambda i: self.play(i.data(ROLE_STATION)))  # jedno kliknięcie
+        self.view.activated.connect(self._activated)  # Enter (i dwuklik)
+        self.view.save_clicked.connect(lambda i: self.toggle_fav(i.data(ROLE_STATION)))
         self.view.top_up.connect(self.search.setFocus)
         body.addWidget(self.view, 1)
         col.addLayout(body, 1)
@@ -1407,8 +1730,52 @@ class Window(QMainWindow):
             it.setData(s, ROLE_STATION)
             it.setData(openfm.now_playing(self.playlists, s), ROLE_SONG)
             it.setData(self.current is not None and s["id"] == self.current["id"], ROLE_PLAYING)
+            it.setData(str(s["id"]) in self.favs, ROLE_FAV)
             self.model.appendRow(it)
             self.items[str(s["id"])] = it
+
+    def _activated(self, idx):
+        if self.view.fx_ripple(str(idx.data(ROLE_STATION)["id"])) is None:  # dwuklik ma już falę z kliknięcia
+            self.view.ripple(idx)
+        self.play(idx.data(ROLE_STATION))
+
+    # --- ulubione ---
+
+    def toggle_fav(self, station):
+        sid = str(station["id"])
+        if sid in self.favs:
+            self.favs.discard(sid)
+            self.view.pop(sid)
+            self._flash(f"USUNIĘTO Z ULUBIONYCH: {station['name'].upper()}", color=MUTED, ms=2500)
+        else:
+            self.favs.add(sid)
+            self.view.pop(sid)
+            self._flash(f"DODANO DO ULUBIONYCH: {station['name'].upper()}", color=FAV, ms=2500)
+        self.settings.setValue("favorites/ids", " ".join(sorted(self.favs, key=int)))
+        self.view.viewport().update()
+        # przenieś wiersz (na górę / z powrotem) dopiero po animacji ikonki, żeby nie „uciekał” spod kursora
+        QTimer.singleShot(450, lambda: self._resort(sid))
+
+    def _resort(self, sid):
+        it = self.items.get(sid)
+        if it is None or bool(it.data(ROLE_FAV)) == (sid in self.favs):
+            return
+        it.setData(sid in self.favs, ROLE_FAV)
+        if self.proxy.mapFromSource(it.index()).isValid():
+            self.view.glow(sid)
+
+    def _fav_shortcut(self):
+        idx = self.view.currentIndex()
+        station = idx.data(ROLE_STATION) if idx.isValid() else self.current
+        if station is not None:
+            self.toggle_fav(station)
+
+    def _fav_only(self, on):
+        self.settings.setValue("favorites/only", on)
+        self.proxy.set_fav_only(on)
+        self.view.intro()
+        if on and not self.favs:
+            self._flash("NIE MASZ JESZCZE ULUBIONYCH – KLIKNIJ ZAKŁADKĘ PRZY STACJI", color=MUTED)
 
     # --- sterowanie ---
 
@@ -1474,8 +1841,8 @@ class Window(QMainWindow):
         artist, title = (cur.get("artist") or "").strip(), (cur.get("title") or "").strip()
         self._set_song_key((artist, title) if artist and title else None)
         self.song_lbl.setText(f"♪  {song}" if song else "")
-        prev = [p["string"] for p in data.get("playlist", []) if p.get("string")][:3]
-        self.prev_lbl.setText("Wcześniej:  " + "   •   ".join(prev) if prev else "")
+        nxt = [p["string"] for p in data.get("playlist", []) if p.get("string")][:3]  # kolejka, nie historia
+        self.prev_lbl.setText("Za chwilę:  " + "   •   ".join(nxt) if nxt else "")
 
     # --- zdarzenia z wątków w tle ---
 
@@ -1654,10 +2021,10 @@ class Window(QMainWindow):
             self._flash(res["msg"].upper(), error=res.get("error", False))
             self.heart.setToolTip(res["msg"])
 
-    def _flash(self, text, error=False, ms=5000):
+    def _flash(self, text, error=False, ms=5000, color=None):
         self.flash_text = text
         self.status_lbl.setText(text)
-        self.status_lbl.set_color(ACCENT if error else SPOTIFY)
+        self.status_lbl.set_color(color or (ACCENT if error else SPOTIFY))
         self.flash_timer.start(ms)
 
     def _unflash(self):

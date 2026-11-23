@@ -2,7 +2,7 @@
 ; Budowanie: build_installer.bat (wymaga wcześniej zbudowanego dist\OpenFM przez build.bat)
 
 #define AppName "Open FM"
-#define AppVersion "1.1.2"
+#define AppVersion "1.2.0"
 
 [Setup]
 AppId={{B6F2D1A4-7C35-4E0B-9A58-0F3E1D9C4A72}

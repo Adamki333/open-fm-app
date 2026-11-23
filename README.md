@@ -43,14 +43,20 @@ pythonw openfm_gui.py     # bez okna konsoli; python openfm_gui.py też działa
 
 Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem, przyciskiem play/stop
 i sercem „dodaj do Polubionych na Spotify”.
-Dwuklik albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
+Kliknięcie albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
 startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+
+**Ulubione stacje** – zakładka po prawej stronie wiersza (kontur pojawia się po najechaniu) albo Ctrl+D
+na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze
+na górze listy, a przycisk „Ulubione” pokazuje tylko je. Zapisują się w `%APPDATA%\OpenFM\OpenFM.ini`.
 
 Animacje: podczas grania od logo rozchodzą się fale, kropka „oddycha”, za logo świeci poświata, a pod tytułem
 tańczy dekoracyjne widmo (kształtowane przez equalizer; to nie jest prawdziwa analiza dźwięku). Przy łączeniu
 wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany tytułu utworu przesuwają się w pionie,
 a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
-kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu. Animacje ciągłe
+kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu.
+Wiersze listy płynnie się podświetlają i lekko wciskają, kliknięcie puszcza od kursora czerwoną falę,
+przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Animacje ciągłe
 chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
 
 #### Equalizer i wyjście dźwięku (wymaga mpv)
@@ -87,6 +93,33 @@ Aplikacje Spotify w trybie deweloperskim działają tylko dla kont dopisanych w 
 miał Premium. Prawy przycisk na sercu: zmiana Client ID albo wylogowanie. Client ID i token logowania
 (bez hasła) są w `%APPDATA%\OpenFM\OpenFM.ini`. Logowanie potrzebuje wolnego portu 8888.
 
+### Historia stacji i polecanie pod Twoje Polubione (`collector.py`)
+
+Open FM nie publikuje listy utworów stacji – API podaje tylko bieżący utwór i **3 następne w kolejce**
+(dla wszystkich stacji jednym zapytaniem). `collector.py` zapisuje je do bazy SQLite i porównuje
+z Polubionymi na Spotify (to samo logowanie co serce w okienku – najpierw zaloguj się tam).
+
+```bash
+python collector.py --now          # stacje, które grają teraz Twój polubiony utwór + 5 polecanych stacji
+python collector.py --live         # to samo, odświeżane co 15 s (Ctrl+C kończy)
+python collector.py                # zbiera historię wszystkich stacji co 60 s (Ctrl+C kończy)
+python collector.py --once         # jeden odczyt – do Harmonogramu zadań
+python collector.py --status       # ile już zebrano
+python collector.py --ranking      # ranking stacji wg % utworów z Polubionych i od Twoich wykonawców
+python collector.py --songs trap-pl   # najczęściej grane utwory stacji
+```
+
+Polecane stacje dostają punkty za polubiony utwór albo wykonawcę grany teraz i w najbliższej kolejce,
+a gdy jest już zebrana historia – też za nią. Ranking z historii jest wiarygodny po kilku dniach zbierania
+(stacje z mniej niż 30 utworami są pomijane, `--min` to zmienia). Baza: `%APPDATA%\OpenFM\historia.sqlite`,
+Polubione są zapamiętywane w `liked.json` obok i pobierane od nowa co 12 h (albo z `--refresh`).
+
+Zbieranie w tle bez okna konsoli – zadanie w Harmonogramie co minutę:
+
+```bash
+schtasks /Create /TN "OpenFM historia" /SC MINUTE /MO 1 /TR "pythonw C:\ścieżka\do\collector.py --once"
+```
+
 #### Wersja skompilowana (exe)
 
 ```bash
@@ -114,6 +147,7 @@ Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wr
 ## Jak to działa
 
 - Lista stacji i bieżące utwory pochodzą z API `open.fm/api` (`/radio/stations`, `/radio/playlist`).
+  Pole `playlist` to kolejka 3 następnych utworów (nie historia) – stąd „Za chwilę:” pod tytułem.
 - Adres streamu jest podpisywany tokenem z `/user/token`, a potem przekazywany odtwarzaczowi.
 - W tle co 3 s sprawdzany jest aktualny utwór (odpowiedź API jest kompresowana, więc to ok. 6 KB/s),
   a zmiany są wypisywane w konsoli. Chwilowe „powroty” poprzedniego utworu w odpowiedziach API są pomijane.
