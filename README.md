@@ -45,6 +45,7 @@ Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem
 i sercem „dodaj do Polubionych na Spotify”.
 Kliknięcie albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
 startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+Stacje premium (wymagają konta w Open FM) są w okienku ukryte.
 
 **Ulubione stacje** – zakładka po prawej stronie wiersza (kontur pojawia się po najechaniu) albo Ctrl+D
 na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze

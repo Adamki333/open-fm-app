@@ -2017,15 +2017,17 @@ class Window(QMainWindow):
             ev.wait(openfm.POLL_SECONDS)
 
     def on_stations(self, stations):
-        self.stations = stations
-        self.by_id = {str(s["id"]): s for s in stations}
+        # stacje premium (wymagają konta w Open FM) są ukryte – nie ma ich na liście ani w „Dla Ciebie”
+        self.stations = [s for s in stations if not s.get("premium")]
+        self.by_id = {str(s["id"]): s for s in self.stations}
         self.name_lbl.setText("Open FM")
         self._fill()
         self.view.intro()
         self._load_liked()
         key = openfm.default_station()
+        # numer z openfm.ini odnosi się do pełnej listy (jak w menu konsolowym), więc szukaj w niej
         match = openfm.find_station(stations, key) if key else None
-        if match:
+        if match and not match.get("premium"):
             self.play(match)
             idx = self.proxy.mapFromSource(self._item(match).index())
             self.view.setCurrentIndex(idx)
