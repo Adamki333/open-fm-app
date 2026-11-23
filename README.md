@@ -172,6 +172,9 @@ Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wr
 - Stacje partnerskie (VOX FM, Radio ESKA) podają w API wykonawcę z nazwą nadawcy („ESKA Warszawa: Ava Max”),
   znaki jako tekst `&` i własne dżingle w miejscu utworu. Program usuwa przedrostek, poprawia znaki,
   a dżingli nie zapisuje do historii – dzięki temu działają tam serce, „♥ TERAZ” i punkty z historii.
+- Do historii nie trafiają też dżingle, zapowiedzi i reklamy innych stacji: wpisy bez wykonawcy lub tytułu
+  oraz takie, w których wykonawcą jest sama stacja („Radio 357 – Najlepszy radiowy adres…”, „Radio RMF24 – …”),
+  żeby nie zaniżały udziału Twoich utworów.
 - Adres streamu jest podpisywany tokenem z `/user/token`, a potem przekazywany odtwarzaczowi.
 - W tle co 3 s sprawdzany jest aktualny utwór (odpowiedź API jest kompresowana, więc to ok. 6 KB/s),
   a zmiany są wypisywane w konsoli. Chwilowe „powroty” poprzedniego utworu w odpowiedziach API są pomijane.

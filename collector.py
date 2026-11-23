@@ -78,30 +78,55 @@ def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
     db.executescript(SCHEMA)
-    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
-        fix_partner_plays(db)
-        db.execute("PRAGMA user_version = 1")
+    if db.execute("PRAGMA user_version").fetchone()[0] < DB_VERSION:
+        fix_plays(db)
+        db.execute(f"PRAGMA user_version = {DB_VERSION}")
     return db
 
 
-def fix_partner_plays(db):
-    """Jednorazowo: wpisy zapisane przed poprawką openfm.clean_song – bez przedrostka nadawcy,
-    z poprawnymi znakami, bez dżingli. Zwraca (poprawionych, usuniętych)."""
-    fixed, removed = 0, 0
+DB_VERSION = 2  # 1 – poprawione wpisy VOX FM / ESKA, 2 – usunięte dżingle i zapowiedzi wszystkich stacji
+
+
+def fix_plays(db):
+    """Jednorazowo (przy zmianie DB_VERSION): wpisy zapisane przed poprawkami – bez przedrostka nadawcy,
+    z poprawnymi znakami, bez dżingli i zapowiedzi stacji. Zwraca (poprawionych, usuniętych)."""
+    names = dict(db.execute("SELECT id, name FROM stations"))
+    fixed, removed, touched = 0, 0, set()
     with db:
         for pid, sid, artist, title, song in db.execute(
                 "SELECT id, station_id, artist, title, song FROM plays").fetchall():
             c = openfm.clean_song(sid, {"artist": artist, "title": title, "string": song})
-            if c.get("jingle"):
+            if c.get("jingle") or is_jingle(names.get(sid, ""), c["artist"], c["title"]):
                 db.execute("DELETE FROM plays WHERE id = ?", (pid,))
                 removed += 1
+                touched.add(sid)
             elif (c["artist"], c["title"], c["string"]) != (artist, title, song):
                 db.execute("UPDATE plays SET artist = ?, title = ?, song = ? WHERE id = ?",
                            (c["artist"], c["title"], c["string"], pid))
                 fixed += 1
-        for sid in openfm.BRANDS:  # zapamiętane okna kolejki w starej postaci – zbudują się od nowa
-            db.execute("DELETE FROM state WHERE station_id = ?", (int(sid),))
+                touched.add(sid)
+        for sid in touched | {int(s) for s in openfm.BRANDS}:  # zapamiętane okna kolejki zbudują się od nowa
+            db.execute("DELETE FROM state WHERE station_id = ?", (sid,))
     return fixed, removed
+
+
+def _core(text):
+    """Litery i cyfry bez polskich znaków: „Radio Wrocław” -> „radiowroclaw”."""
+    return re.sub(r"[^a-z0-9]", "", openfm.norm(text))
+
+
+def is_jingle(station, artist, title):
+    """Dżingiel, zapowiedź albo reklama w miejscu utworu: brak wykonawcy lub tytułu („Reklama Start”,
+    „Radio Kampus 97,1 FM”) albo wykonawca to sama stacja („Radio ESKA2 – Najlepsze Polskie Hity”,
+    „Radio 357 – Najlepszy radiowy adres…”). Wymagane „radio” w wykonawcy, żeby prawdziwi wykonawcy
+    o nazwie podobnej do stacji („Kołysanki dla bobasa” na stacji Kołysanki) nie odpadali."""
+    if not artist.strip() or not title.strip():
+        return True
+    a = _core(artist)
+    if "radio" not in a or not station:
+        return False
+    a, s = a.replace("radio", ""), _core(station).replace("radio", "")
+    return len(a) >= 2 and len(s) >= 2 and (a in s or s in a)
 
 
 def save_stations(db, stations=None):
@@ -115,12 +140,15 @@ def save_stations(db, stations=None):
     return len(rows)
 
 
-def _item(entry):
-    """(artysta, tytuł, napis) z wpisu API albo None (brak utworu albo dżingiel nadawcy)."""
+def _item(entry, station=""):
+    """(artysta, tytuł, napis) z wpisu API albo None (brak utworu, dżingiel albo zapowiedź stacji)."""
     song = (entry or {}).get("string") or ""
     if not song.strip() or entry.get("jingle"):
         return None
-    return ((entry.get("artist") or "").strip(), (entry.get("title") or "").strip(), song.strip())
+    artist, title = (entry.get("artist") or "").strip(), (entry.get("title") or "").strip()
+    if is_jingle(station, artist, title):
+        return None
+    return artist, title, song.strip()
 
 
 def new_plays(window, old, prev):
@@ -158,15 +186,17 @@ def collect(db, data=None):
         data = openfm.clean_playlists(get_json(f"{API}/radio/playlist"))
     now = int(time.time())
     states = {sid: (json.loads(w), p) for sid, w, p in db.execute("SELECT station_id, window, prev FROM state")}
+    names = dict(db.execute("SELECT id, name FROM stations"))
     added = 0
     with db:
         for sid, entry in data.items():
             if not isinstance(entry, dict) or not str(sid).isdigit():
                 continue
-            cur = _item(entry.get("currentSong"))
+            station = names.get(int(sid), "")
+            cur = _item(entry.get("currentSong"), station)
             if not cur:
                 continue
-            window = [cur] + [x for x in map(_item, entry.get("playlist") or []) if x]
+            window = [cur] + [x for x in (_item(e, station) for e in entry.get("playlist") or []) if x]
             old, prev = states.get(int(sid), ([], None))
             old = [tuple(o) for o in old]
             plays, keep = new_plays(window, old, prev)
