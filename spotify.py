@@ -247,7 +247,26 @@ class Spotify:
             return None
         return {"uri": best["uri"], "name": best["name"],
                 "artists": ", ".join(x["name"] for x in best.get("artists", [])),
+                "artist_list": [x["name"] for x in best.get("artists", [])],
                 "url": (best.get("external_urls") or {}).get("spotify", "")}
+
+    def liked_tracks(self, interactive=True, progress=None):
+        """Wszystkie Polubione: [[artyści], tytuł]. progress(pobrane, wszystkie) – opcjonalnie."""
+        out, offset, total = [], 0, None
+        while total is None or offset < total:
+            page = self._api("GET", "/me/tracks", {"limit": 50, "offset": offset}, interactive) or {}
+            items = page.get("items") or []
+            total = page.get("total", 0)
+            for it in items:
+                t = (it or {}).get("track") or (it or {}).get("item") or {}
+                if t.get("name"):
+                    out.append([[a["name"] for a in t.get("artists") or []], t["name"]])
+            if progress:
+                progress(min(offset + 50, total), total)
+            if not items:
+                break
+            offset += 50
+        return out
 
     def is_saved(self, uri, interactive=True):
         res = self._api("GET", "/me/library/contains", {"uris": uri}, interactive)
@@ -258,3 +277,118 @@ class Spotify:
 
     def remove(self, uri):
         self._api("DELETE", "/me/library", {"uris": uri})
+
+
+# ---------- dopasowanie utworów z radia do Polubionych ----------
+
+SPLIT_ARTISTS = re.compile(r"\s*(?:&|,|/|\+|;|\bfeat\.?|\bft\.?|\bfeaturing\b|\bx\b|\bvs\.?|\bwith\b)\s*", re.I)
+LIKED_MAX_AGE = 12 * 3600  # s; po tym czasie Polubione są pobierane ze Spotify od nowa
+
+
+def artist_keys(artist):
+    """Znormalizowani wykonawcy z napisu typu „A feat. B & C”."""
+    return {k for k in (re.sub(r"[^\w]+", " ", norm(a)).strip() for a in SPLIT_ARTISTS.split(artist)) if k}
+
+
+def title_key(title):
+    """Tytuł bez dopisków: „(Radio Edit)”, „ - Remastered 2011”, „feat. …”."""
+    t = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", title)
+    t = re.sub(r"\s+-\s+.*$", "", t)
+    t = re.split(r"\s+(?:feat\.?|ft\.?)\s+", t, flags=re.I)[0]
+    return re.sub(r"[^\w]+", " ", norm(t)).strip() or norm(title).strip()
+
+
+def load_liked(path, max_age=LIKED_MAX_AGE):
+    """Polubione z pamięci podręcznej (plik JSON) albo None, gdy jej nie ma lub jest za stara."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if time.time() - data["fetched"] <= max_age:
+            return data["tracks"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def save_liked(path, tracks, fetched=None):
+    from pathlib import Path
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"fetched": int(fetched or time.time()), "tracks": tracks}, ensure_ascii=False),
+                   encoding="utf-8")
+    tmp.replace(path)
+
+
+class LikedIndex:
+    """Polubione ([[artyści], tytuł]) przygotowane do szybkiego porównywania z napisami z Open FM."""
+
+    def __init__(self, tracks):
+        self.tracks = [list(t) for t in tracks]
+        self._build()
+
+    def _build(self):
+        self.artists, self.songs = set(), set()
+        for artists, name in self.tracks:
+            t = title_key(name)
+            for a in artists:
+                for k in artist_keys(a):
+                    self.artists.add(k)
+                    self.songs.add((k, t))
+        self._memo = {}
+
+    def add(self, artists, name):
+        self.tracks.append([list(artists), name])
+        self._build()
+
+    def remove(self, artists, name):
+        keys, t = set().union(*(artist_keys(a) for a in artists)) if artists else set(), title_key(name)
+        self.tracks = [tr for tr in self.tracks
+                       if not (title_key(tr[1]) == t and keys & set().union(*(artist_keys(a) for a in tr[0])))]
+        self._build()
+
+    def match(self, artist, title):
+        """(utwór z Polubionych?, wykonawca z Polubionych?)"""
+        key = (artist, title)
+        if key not in self._memo:
+            arts, t = artist_keys(artist), title_key(title)
+            self._memo[key] = (any((a, t) in self.songs for a in arts), bool(arts & self.artists))
+        return self._memo[key]
+
+
+def recommend(index, current, upcoming):
+    """Ocena stacji pod Polubione na podstawie bieżącego utworu i kolejki.
+    current / upcoming – wpisy z API Open FM ({"artist", "title", "string"}).
+    Zwraca (punkty, rodzaj, opis): rodzaj „now” – gra teraz polubiony utwór, „soon” – polubiony za chwilę,
+    „artist” – teraz Twój wykonawca, „queue” – Twoi wykonawcy dopiero w kolejce, None – nic."""
+    def parts(e):
+        e = e or {}
+        return (e.get("artist") or "").strip(), (e.get("title") or "").strip(), (e.get("string") or "").strip()
+
+    score, kind, why, cur_artist = 0.0, None, [], False
+    a, t, s = parts(current)
+    if a and t:
+        song, art = index.match(a, t)
+        if song:
+            score, kind = 3.0, "now"
+            why.append(f"Teraz gra Twój polubiony: {s}")
+        elif art:
+            score, cur_artist = 1.5, True
+            why.append(f"Teraz gra Twój wykonawca: {a}")
+    soon_songs, soon_artists = [], 0
+    for e in upcoming or []:
+        a2, t2, s2 = parts(e)
+        if a2 and t2:
+            song, art = index.match(a2, t2)
+            if song:
+                soon_songs.append(s2)
+            elif art:
+                soon_artists += 1
+    score += len(soon_songs) + .4 * soon_artists
+    if soon_songs:
+        why.append("Za chwilę Twoje polubione: " + ", ".join(soon_songs))
+    if soon_artists:
+        why.append(f"W kolejce {soon_artists}× Twój wykonawca")
+    if kind is None and score > 0:
+        kind = "soon" if soon_songs else "artist" if cur_artist else "queue"
+    return score, kind, "\n".join(why)

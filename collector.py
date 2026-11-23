@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 
 import openfm
-from openfm import API, get_json, norm
+import spotify
+from openfm import API, get_json
 
 INTERVAL = 60  # s; kolejka (bieżący + 3 następne) obejmuje ok. 12 min, ale niektóre stacje nie mają kolejki
 STATIONS_REFRESH = 6 * 3600  # s; co tyle odświeżana jest lista nazw stacji
@@ -196,20 +197,6 @@ def songs(db, key, top):
 
 # ---------- Spotify ----------
 
-SPLIT_ARTISTS = re.compile(r"\s*(?:&|,|/|\+|;|\bfeat\.?|\bft\.?|\bfeaturing\b|\bx\b|\bvs\.?|\bwith\b)\s*", re.I)
-
-
-def artist_keys(artist):
-    return {k for k in (re.sub(r"[^\w]+", " ", norm(a)).strip() for a in SPLIT_ARTISTS.split(artist)) if k}
-
-
-def title_key(title):
-    t = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", title)  # bez „(Radio Edit)”, „[feat. …]”
-    t = re.sub(r"\s+-\s+.*$", "", t)  # bez „ - Remastered 2011”
-    t = re.split(r"\s+(?:feat\.?|ft\.?)\s+", t, flags=re.I)[0]
-    return re.sub(r"[^\w]+", " ", norm(t)).strip() or norm(title).strip()
-
-
 class GuiSettings:
     """Client ID i token Spotify z ustawień okienka (%APPDATA%\\OpenFM\\OpenFM.ini).
     Zapis zmienia tylko linię refresh_token, żeby nie naruszyć reszty pliku QSettings."""
@@ -235,73 +222,33 @@ class GuiSettings:
         os.replace(tmp, self.path)
 
 
-LIKED_MAX_AGE = 12 * 3600  # s; po tym czasie Polubione są pobierane ze Spotify od nowa
-
-
 def fetch_liked():
-    """[[artyści], tytuł] z Polubionych na Spotify (pobiera wszystkie strony)."""
-    import spotify
+    """[[artyści], tytuł] z Polubionych na Spotify (to samo logowanie co serce w okienku)."""
     gs = GuiSettings()
     if not spotify.valid_client_id(gs.client_id):
         sys.exit("Brak Client ID Spotify – zaloguj się najpierw w okienku (serce obok przycisku play).")
     sp = spotify.Spotify(gs.client_id, gs.refresh_token, on_tokens=gs.save_token)
-    out, offset, total = [], 0, None
-    while total is None or offset < total:
-        try:
-            page = sp._api("GET", "/me/tracks", {"limit": 50, "offset": offset}) or {}
-        except spotify.SpotifyError as e:
-            sys.exit(str(e))
-        items = page.get("items") or []
-        total = page.get("total", 0)
-        for it in items:
-            t = (it or {}).get("track") or (it or {}).get("item") or {}
-            if t.get("name"):
-                out.append([[a["name"] for a in t.get("artists") or []], t["name"]])
-        print(f"\rPobieram Polubione ze Spotify… {min(offset + 50, total)}/{total}", end="", flush=True)
-        if not items:
-            break
-        offset += 50
+    try:
+        tracks = sp.liked_tracks(progress=lambda n, total: print(
+            f"\rPobieram Polubione ze Spotify… {n}/{total}", end="", flush=True))
+    except spotify.SpotifyError as e:
+        sys.exit(str(e))
     print()
-    return out
+    return tracks
 
 
-class Liked:
-    """Polubione ze Spotify (z pamięci podręcznej liked.json, odświeżanej co LIKED_MAX_AGE)
-    i dopasowywanie do napisów z Open FM."""
+class Liked(spotify.LikedIndex):
+    """Polubione z pamięci podręcznej liked.json (wspólnej z okienkiem), odświeżanej co 12 h."""
 
     def __init__(self, refresh=False):
         cache = settings_dir() / "liked.json"
-        data = None
-        if not refresh:
-            try:
-                data = json.loads(cache.read_text(encoding="utf-8"))
-                if time.time() - data["fetched"] > LIKED_MAX_AGE:
-                    data = None
-            except (OSError, ValueError, KeyError, TypeError):
-                data = None
-        if data is None:
-            data = {"fetched": int(time.time()), "tracks": fetch_liked()}
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        self.tracks = data["tracks"]
-        if not self.tracks:
+        tracks = None if refresh else spotify.load_liked(cache)
+        if tracks is None:
+            tracks = fetch_liked()
+            spotify.save_liked(cache, tracks)
+        if not tracks:
             sys.exit("Brak Polubionych na Spotify – nie ma do czego porównać.")
-        self.artists, self.songs = set(), set()
-        for artists, name in self.tracks:
-            t = title_key(name)
-            for a in artists:
-                for k in artist_keys(a):
-                    self.artists.add(k)
-                    self.songs.add((k, t))
-        self._memo = {}
-
-    def match(self, artist, title):
-        """(utwór z Polubionych?, wykonawca z Polubionych?)"""
-        key = (artist, title)
-        if key not in self._memo:
-            arts, t = artist_keys(artist), title_key(title)
-            self._memo[key] = (any((a, t) in self.songs for a in arts), bool(arts & self.artists))
-        return self._memo[key]
+        super().__init__(tracks)
 
 
 def history_scores(db, liked, min_plays):

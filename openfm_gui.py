@@ -62,6 +62,8 @@ ROLE_STATION = Qt.UserRole + 1
 ROLE_SONG = Qt.UserRole + 2
 ROLE_PLAYING = Qt.UserRole + 3
 ROLE_FAV = Qt.UserRole + 4  # ulubiona – według tego sortowana jest lista (ulubione na górze)
+ROLE_MATCH = Qt.UserRole + 5  # dopasowanie do Polubionych na Spotify: [punkty, rodzaj, opis] albo None
+MATCH_PILLS = {"now": "♥  TERAZ", "soon": "♥  ZA CHWILĘ", "artist": "TWÓJ WYKONAWCA"}
 
 # ---------- equalizer ----------
 
@@ -243,6 +245,7 @@ class Bus(QObject):
     fatal = Signal(str)
     spotify = Signal(object)  # wynik operacji na Spotify (dict)
     sp_token = Signal(str)  # nowy token odświeżania Spotify – do zapisania w ustawieniach
+    liked = Signal(object)  # Polubione ze Spotify: [[artyści], tytuł]
 
 
 class Player:
@@ -709,6 +712,21 @@ def draw_bookmark(p, c, s, m, color, width=1.7):
     p.drawPath(path)
 
 
+def heart_icon(color, filled, size=40):
+    """Pixmapa z sercem (do przycisku „Dla Ciebie”)."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), size / 14)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(QColor(color) if filled else Qt.NoBrush)
+    p.drawPath(heart_path(size / 2, size / 2 + 1, size * .36))
+    p.end()
+    return pm
+
+
 def bookmark_icon(m, color, size=40):
     """Pixmapa z zakładką (do przycisku filtra)."""
     pm = QPixmap(size, size)
@@ -1028,10 +1046,27 @@ class StationDelegate(QStyledItemDelegate):
 
         song = idx.data(ROLE_SONG)
         if song:
-            p.setFont(self.SONG_FONT)
-            p.setPen(QColor(MUTED if not playing else TEXT))
             sx = x + name_w + 12
             end = r.right() - 50  # miejsce na zakładkę
+            match = idx.data(ROLE_MATCH)
+            kind = match[1] if match else None
+            if kind in MATCH_PILLS:  # plakietka „♥ TERAZ” / „♥ ZA CHWILĘ” / „TWÓJ WYKONAWCA”
+                label = MATCH_PILLS[kind]
+                pw = QFontMetrics(self.PILL_FONT).horizontalAdvance(label) + 16
+                pill = QRectF(sx, r.center().y() - 9, pw, 18)
+                if kind == "now":
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(SPOTIFY))
+                else:
+                    p.setPen(QPen(alpha(SPOTIFY, .9 if kind == "soon" else .45), 1))
+                    p.setBrush(alpha(SPOTIFY, .08))
+                p.drawRoundedRect(pill, 9, 9)
+                p.setFont(self.PILL_FONT)
+                p.setPen(QColor("#06210f") if kind == "now" else alpha(SPOTIFY, 1 if kind == "soon" else .75))
+                p.drawText(pill, Qt.AlignCenter, label)
+                sx += pw + 10
+            p.setFont(self.SONG_FONT)
+            p.setPen(QColor(SPOTIFY) if kind == "now" else QColor(MUTED if not playing else TEXT))
             text = QFontMetrics(self.SONG_FONT).elidedText("♪  " + song, Qt.ElideRight, int(end - sx))
             p.drawText(QRectF(sx, r.top(), end - sx, r.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
         self._bookmark(p, opt.rect, sid, hov)
@@ -1046,6 +1081,7 @@ class StationFilter(QSortFilterProxyModel):
         super().__init__()
         self.q = ""
         self.fav_only = False
+        self.for_you = False  # tylko stacje pasujące do Polubionych, od najlepszego dopasowania
 
     def set_query(self, text):
         self.q = openfm.norm(text.strip())
@@ -1055,9 +1091,15 @@ class StationFilter(QSortFilterProxyModel):
         self.fav_only = on
         self.invalidateFilter()
 
+    def set_for_you(self, on):
+        self.for_you = on
+        self.invalidate()
+
     def filterAcceptsRow(self, row, parent):
         idx = self.sourceModel().index(row, 0, parent)
         if self.fav_only and not idx.data(ROLE_FAV):
+            return False
+        if self.for_you and not idx.data(ROLE_MATCH):
             return False
         if not self.q:
             return True
@@ -1065,6 +1107,10 @@ class StationFilter(QSortFilterProxyModel):
         return self.q in openfm.norm(s["name"]) or self.q in s["slug"]
 
     def lessThan(self, left, right):
+        if self.for_you:
+            ls, rs = (left.data(ROLE_MATCH) or [0])[0], (right.data(ROLE_MATCH) or [0])[0]
+            if ls != rs:
+                return ls > rs
         lf, rf = bool(left.data(ROLE_FAV)), bool(right.data(ROLE_FAV))
         if lf != rf:
             return lf
@@ -1469,7 +1515,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("Open FM")
         self.resize(940, 760)
-        self.setMinimumSize(760, 520)
+        self.setMinimumSize(860, 520)
         self.settings = settings or QSettings(QSettings.IniFormat, QSettings.UserScope, "OpenFM", "OpenFM")
         self.bus = Bus()
         self.player = Player(self.bus)
@@ -1496,6 +1542,10 @@ class Window(QMainWindow):
             gains = PRESETS[DEFAULT_PRESET]
 
         self.favs = set(str(self.settings.value("favorites/ids", "") or "").split())  # id ulubionych stacji
+        self.liked = None  # spotify.LikedIndex – Polubione ze Spotify (po wczytaniu)
+        self.liked_path = Path(self.settings.fileName()).with_name("liked.json")  # wspólne z collector.py
+        self.liked_loading = False
+        self.last_liked_flash = 0.0
         self.row_ticker = Ticker(self, self._tick_row, fps=30)  # słupki przy granej stacji
         self._build(gains)
         self._fill_devices()
@@ -1506,7 +1556,7 @@ class Window(QMainWindow):
         for sig, slot in ((self.bus.status, self.on_status), (self.bus.error, self.on_error),
                           (self.bus.stations, self.on_stations), (self.bus.playlists, self.on_playlists),
                           (self.bus.fatal, self.on_fatal), (self.bus.spotify, self.on_spotify),
-                          (self.bus.sp_token, self._sp_save_token)):
+                          (self.bus.sp_token, self._sp_save_token), (self.bus.liked, self.on_liked)):
             sig.connect(slot)
         self.flash_timer = QTimer(self, singleShot=True)  # chwilowy komunikat w miejscu statusu
         self.flash_timer.timeout.connect(self._unflash)
@@ -1517,6 +1567,9 @@ class Window(QMainWindow):
         self.eq_timer.timeout.connect(self._apply_eq_live)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self._fav_shortcut)
+        self.liked_timer = QTimer(self, interval=spotify.LIKED_MAX_AGE * 1000)  # odświeżanie Polubionych
+        self.liked_timer.timeout.connect(lambda: self._load_liked(force=True))
+        self.liked_timer.start()
         if autoload:
             threading.Thread(target=self._load, daemon=True).start()
 
@@ -1575,7 +1628,7 @@ class Window(QMainWindow):
         self.search.down.connect(self._to_list)
         bar.addWidget(self.search, 1)
         self.device_box = DeviceCombo()
-        self.device_box.setFixedWidth(270)
+        self.device_box.setFixedWidth(220)
         self.device_box.about_to_open.connect(self._refresh_devices)
         self.device_box.activated.connect(self._device_picked)
         bar.addWidget(self.device_box)
@@ -1589,6 +1642,16 @@ class Window(QMainWindow):
         self.fav_btn.setChecked(str(self.settings.value("favorites/only", "false")).lower() == "true")
         self.fav_btn.toggled.connect(self._fav_only)
         bar.addWidget(self.fav_btn)
+        self.you_btn = QPushButton("  Dla Ciebie", objectName="eqbtn")
+        icon = QIcon(heart_icon(TEXT, False))
+        icon.addPixmap(heart_icon(SPOTIFY, True), QIcon.Normal, QIcon.On)
+        self.you_btn.setIcon(icon)
+        self.you_btn.setCheckable(True)
+        self.you_btn.setCursor(Qt.PointingHandCursor)
+        self.you_btn.setToolTip("Stacje, które grają teraz albo za chwilę Twoje Polubione ze Spotify\n"
+                                "(albo Twoich wykonawców) – od najlepszego dopasowania")
+        self.you_btn.toggled.connect(self._for_you)
+        bar.addWidget(self.you_btn)
         self.eq_btn = QPushButton("Equalizer", objectName="eqbtn")
         self.eq_btn.setCheckable(True)
         self.eq_btn.setCursor(Qt.PointingHandCursor)
@@ -1652,7 +1715,7 @@ class Window(QMainWindow):
         box = self.device_box
         box.blockSignals(True)
         box.clear()
-        box.addItem("Domyślne urządzenie systemu", "auto")
+        box.addItem("Domyślne urządzenie", "auto")
         for dev, desc in self.devices:
             box.addItem(desc, dev)
         idx = box.findData(self.device)
@@ -1764,13 +1827,105 @@ class Window(QMainWindow):
         if self.proxy.mapFromSource(it.index()).isValid():
             self.view.glow(sid)
 
+    def _load_liked(self, force=False, interactive=False):
+        """Polubione ze Spotify w tle: z pamięci podręcznej (12 h) albo pobrane od nowa."""
+        sp = self._spotify(ask=False)
+        if sp is None or self.liked_loading or (not sp.logged_in and not interactive):
+            return
+        self.liked_loading = True
+        path = self.liked_path
+
+        def job():
+            try:
+                tracks = None if force else spotify.load_liked(path)
+                if tracks is None:
+                    tracks = sp.liked_tracks(interactive=interactive)
+                    spotify.save_liked(path, tracks)
+                self.bus.liked.emit(tracks)
+            except Exception as e:
+                self.bus.liked.emit(None)
+                if interactive:
+                    msg = str(e) if isinstance(e, spotify.SpotifyError) else f"Spotify: {e}"
+                    self.bus.spotify.emit({"msg": msg, "error": True})
+        self.sp_jobs.put(job)
+
+    def on_liked(self, tracks):
+        self.liked_loading = False
+        if tracks is None:
+            return
+        first = self.liked is None
+        self.liked = spotify.LikedIndex(tracks)
+        self._update_matches(notify=not first)
+        if self.you_btn.isChecked():
+            n = self.proxy.rowCount()
+            self._flash(f"{len(tracks)} POLUBIONYCH · PASUJE TERAZ {n} STACJI" if n else
+                        "TERAZ NIC NIE PASUJE DO TWOICH POLUBIONYCH – LISTA ODŚWIEŻA SIĘ SAMA",
+                        color=SPOTIFY if n else MUTED)
+
+    def _update_matches(self, notify=True):
+        """Plakietki przy stacjach grających (teraz / za chwilę) Twoje Polubione; nowe „teraz” – komunikat."""
+        if self.liked is None:
+            return
+        changed, fresh = False, []
+        for sid, it in self.items.items():
+            entry = self.playlists.get(sid) or {}
+            score, kind, why = spotify.recommend(self.liked, entry.get("currentSong"), entry.get("playlist"))
+            val = [round(score, 2), kind, why] if score > 0 else None
+            old = it.data(ROLE_MATCH)
+            old = list(old) if old else None
+            if val != old:
+                if val and kind == "now" and not (old and old[1] == "now"):
+                    fresh.append(sid)
+                it.setData(val, ROLE_MATCH)
+                it.setData(why or None, Qt.ToolTipRole)
+                changed = True
+        if changed and self.proxy.for_you:
+            self.proxy.invalidate()
+        cur = str(self.current["id"]) if self.current else None
+        fresh = [s for s in fresh if s != cur and s in self.by_id]
+        if notify and fresh and time.monotonic() - self.last_liked_flash > 45 and not self.flash_text:
+            self.last_liked_flash = time.monotonic()
+            s = self.by_id[fresh[0]]
+            song = openfm.now_playing(self.playlists, s)
+            self._flash(f"♥ TWÓJ POLUBIONY NA „{s['name'].upper()}”: {song.upper()}", color=SPOTIFY, ms=7000)
+
+    def _clear_matches(self):
+        self.liked = None
+        for it in self.items.values():
+            it.setData(None, ROLE_MATCH)
+            it.setData(None, Qt.ToolTipRole)
+        if self.proxy.for_you:
+            self.proxy.invalidate()
+
     def _fav_shortcut(self):
         idx = self.view.currentIndex()
         station = idx.data(ROLE_STATION) if idx.isValid() else self.current
         if station is not None:
             self.toggle_fav(station)
 
+    def _for_you(self, on):
+        if on and self.fav_btn.isChecked():
+            self.fav_btn.setChecked(False)
+        self.proxy.set_for_you(on)
+        self.view.intro()
+        if not on:
+            return
+        if self.liked is None:
+            sp = self._spotify(ask=True)
+            if sp is None:
+                self.you_btn.setChecked(False)
+                return
+            if not sp.logged_in:
+                self._flash("ZALOGUJ SIĘ DO SPOTIFY W PRZEGLĄDARCE…", ms=spotify.LOGIN_TIMEOUT * 1000)
+            else:
+                self._flash("WCZYTUJĘ POLUBIONE ZE SPOTIFY…", ms=60000)
+            self._load_liked(interactive=True)
+        elif not self.proxy.rowCount():
+            self._flash("TERAZ NIC NIE PASUJE DO TWOICH POLUBIONYCH – LISTA ODŚWIEŻA SIĘ SAMA", color=MUTED)
+
     def _fav_only(self, on):
+        if on and self.you_btn.isChecked():
+            self.you_btn.setChecked(False)
         self.settings.setValue("favorites/only", on)
         self.proxy.set_fav_only(on)
         self.view.intro()
@@ -1867,6 +2022,7 @@ class Window(QMainWindow):
         self.name_lbl.setText("Open FM")
         self._fill()
         self.view.intro()
+        self._load_liked()
         key = openfm.default_station()
         match = openfm.find_station(stations, key) if key else None
         if match:
@@ -1883,6 +2039,7 @@ class Window(QMainWindow):
             song = openfm.now_playing(data, it.data(ROLE_STATION))
             if it.data(ROLE_SONG) != song:
                 it.setData(song, ROLE_SONG)
+        self._update_matches()
         if self.current:
             self.show_header()
 
@@ -1949,6 +2106,8 @@ class Window(QMainWindow):
             self.sp_jobs.put(self.sp.logout)  # po bieżącej operacji, żeby jej nie przerwać w połowie
         self.settings.setValue("spotify/refresh_token", "")
         self.heart.set_liked(False, animate=False)
+        self._clear_matches()
+        self.you_btn.setChecked(False)
         self._flash("WYLOGOWANO ZE SPOTIFY")
 
     def _set_song_key(self, key):
@@ -1996,6 +2155,7 @@ class Window(QMainWindow):
                 else:
                     (sp.save if on else sp.remove)(track["uri"])
                     name = f"{track['artists']} – {track['name']}"
+                    res.update(track=[track.get("artist_list") or [track["artists"]], track["name"]])
                     res.update(liked=on, msg=("Dodano do Polubionych: " if on else "Usunięto z Polubionych: ") + name)
             except spotify.SpotifyError as e:
                 res.update(error=True, msg=str(e))
@@ -2015,6 +2175,16 @@ class Window(QMainWindow):
     def on_spotify(self, res):
         if res.get("done"):
             self.heart.set_busy(False)
+            if res.get("track") and "liked" in res:
+                if self.liked is not None:  # Polubione w okienku od razu, bez czekania na odświeżenie
+                    (self.liked.add if res["liked"] else self.liked.remove)(*res["track"])
+                    try:
+                        spotify.save_liked(self.liked_path, self.liked.tracks)
+                    except OSError:
+                        pass
+                    self._update_matches(notify=False)
+                else:
+                    self._load_liked()  # właśnie zalogowano – wczytaj Polubione
         if res.get("key") == self.song_key and "liked" in res:
             self.heart.set_liked(res["liked"], animate=bool(res.get("done")))
         if res.get("msg"):

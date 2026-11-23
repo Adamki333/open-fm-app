@@ -50,6 +50,18 @@ startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie m
 na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze
 na górze listy, a przycisk „Ulubione” pokazuje tylko je. Zapisują się w `%APPDATA%\OpenFM\OpenFM.ini`.
 
+**Dla Ciebie (Polubione na Spotify)** – po zalogowaniu do Spotify (serce) okienko porównuje to, co grają
+wszystkie stacje, z Twoimi Polubionymi:
+
+- zielona plakietka **♥ TERAZ** – stacja gra właśnie utwór z Twoich Polubionych (tytuł też jest zielony),
+- **♥ ZA CHWILĘ** – polubiony utwór jest w kolejce najbliższych 3 utworów,
+- **TWÓJ WYKONAWCA** – gra wykonawca, którego masz w Polubionych.
+
+Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” zostawia tylko pasujące stacje,
+od najlepszego dopasowania, a gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
+informuje. Lista Polubionych jest zapamiętywana w `%APPDATA%\OpenFM\liked.json` i odświeżana co 12 h;
+polubienie albo usunięcie utworu sercem działa od razu.
+
 Animacje: podczas grania od logo rozchodzą się fale, kropka „oddycha”, za logo świeci poświata, a pod tytułem
 tańczy dekoracyjne widmo (kształtowane przez equalizer; to nie jest prawdziwa analiza dźwięku). Przy łączeniu
 wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany tytułu utworu przesuwają się w pionie,
