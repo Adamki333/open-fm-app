@@ -1172,6 +1172,7 @@ class StationList(QListView):
     TAU = {"hover": .07, "sel": .09, "press": .05}  # s – stała czasowa dochodzenia do stanu
     LIFE = {"ripple": .6, "pop": .55, "glow": 1.1,  # s trwania efektów jednorazowych
             "move": .42, "appear": .38, "song": .45, "badge": .5}
+    GHOST = .28  # s – znikający wiersz odpływa w lewo i gaśnie
 
     def __init__(self):
         super().__init__()
@@ -1184,16 +1185,53 @@ class StationList(QListView):
         self._last = time.monotonic()
         self._before = None  # (id -> wiersz, przewinięcie) sprzed zmiany listy
         self._settle_pending = False
+        self.ghosts = []  # znikające wiersze: {"sid", "pm" (obraz wiersza), "pos", "t0"}
 
     # --- zmiany listy: wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają ---
 
     def setModel(self, model):
+        # przed widokiem: QListView przy usuwaniu wierszy od razu czyści swój układ (visualRect przestaje działać)
+        model.rowsAboutToBeRemoved.connect(self._ghost_rows)
         super().setModel(model)
         for sig in (model.layoutAboutToBeChanged, model.rowsAboutToBeRemoved, model.rowsAboutToBeInserted,
                     model.modelAboutToBeReset):
             sig.connect(self._snapshot)
         for sig in (model.layoutChanged, model.rowsRemoved, model.rowsInserted, model.modelReset):
             sig.connect(self._schedule_settle)
+
+    def _ghost_rows(self, parent, first, last):
+        """Zanim wiersze znikną z listy – zapamiętaj ich wygląd, żeby mogły się płynnie rozpłynąć."""
+        if not self.isVisible():
+            return
+        vp, now = self.viewport().rect(), time.monotonic()
+        m = self.model()
+        for r in range(first, last + 1):
+            idx = m.index(r, 0, parent)
+            rect = self.visualRect(idx)
+            if not rect.isValid() or not rect.intersects(vp):
+                continue
+            self._grabbing = True  # obraz samego wiersza – bez innych znikających duchów
+            pm = self.viewport().grab(rect)
+            self._grabbing = False
+            self.ghosts.append({"sid": self._sid(idx), "pm": pm,
+                                "pos": QPointF(rect.topLeft()), "t0": now})
+        if self.ghosts:
+            self._wake()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self.ghosts or getattr(self, "_grabbing", False):
+            return
+        p = QPainter(self.viewport())
+        now = time.monotonic()
+        for g in self.ghosts:
+            k = (now - g["t0"]) / self.GHOST
+            if k >= 1:
+                continue
+            e_ = 1 - (1 - k) ** 3
+            p.setOpacity((1 - k) ** 2.2)
+            p.drawPixmap(g["pos"] + QPointF(-32 * e_, 0), g["pm"])
+        p.end()
 
     def _snapshot(self, *_):
         """Położenie wierszy przed zmianą (sortowanie, filtr) – zapamiętane raz na całą serię zmian."""
@@ -1219,6 +1257,9 @@ class StationList(QListView):
             pass
         old, old_scroll = before
         m, now, row = self.model(), time.monotonic(), StationDelegate.ROW
+        if self.ghosts:
+            present = {self._sid(m.index(r, 0)) for r in range(m.rowCount())}
+            self.ghosts = [g for g in self.ghosts if g["sid"] not in present]
         scroll = self.verticalScrollBar().value()
         cap = self.viewport().height() + row  # z daleka wiersz wjeżdża zza krawędzi, nie z kilometra
         moved = False
@@ -1347,6 +1388,9 @@ class StationList(QListView):
 
     def _busy(self):
         now = time.monotonic()
+        self.ghosts = [g for g in self.ghosts if now - g["t0"] < self.GHOST]
+        if self.ghosts:
+            return True
         for d in self.fx.values():
             for key, v in d.items():
                 if key.startswith("_"):  # zapamiętane wartości (fx_change), nie animacje

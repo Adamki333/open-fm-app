@@ -70,7 +70,7 @@ wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany ty
 a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
 kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu.
 Wiersze listy płynnie się podświetlają i lekko wciskają, kliknięcie puszcza od kursora czerwoną falę,
-przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują. Animacje ciągłe
+przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, znikające odpływają w lewo i gasną, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują. Animacje ciągłe
 chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
 
 #### Equalizer i wyjście dźwięku (wymaga mpv)
