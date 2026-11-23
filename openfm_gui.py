@@ -970,15 +970,19 @@ class StationDelegate(QStyledItemDelegate):
     def paint(self, p, opt, idx):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        a = self.view.reveal(opt.rect.top())
-        if a < 1:  # wiersze wjeżdżają po kolei po wczytaniu listy
-            p.setOpacity(a)
-            p.translate(24 * (1 - a), 0)
-        r = QRectF(opt.rect).adjusted(2, 2, -2, -2)
-        playing = bool(idx.data(ROLE_PLAYING))
         station = idx.data(ROLE_STATION)
         sid = str(station["id"])
         v = self.view
+        a = v.reveal(opt.rect.top())
+        if a < 1:  # wiersze wjeżdżają po kolei po wczytaniu listy
+            p.setOpacity(a)
+            p.translate(24 * (1 - a), 0)
+        dy, ap = v.fx_offset(sid)
+        if dy or ap < 1:  # wiersz przejeżdża na nowe miejsce albo właśnie się pojawił
+            p.setOpacity(p.opacity() * ap)
+            p.translate(18 * (1 - ap), dy)
+        r = QRectF(opt.rect).adjusted(2, 2, -2, -2)
+        playing = bool(idx.data(ROLE_PLAYING))
         # podświetlenia i wciśnięcie płynnie dochodzą do stanu z Qt (animuje je StationList)
         hov = v.fx_track(sid, "hover", bool(opt.state & QStyle.State_MouseOver))
         sel = v.fx_track(sid, "sel", bool(opt.state & QStyle.State_Selected))
@@ -1050,10 +1054,19 @@ class StationDelegate(QStyledItemDelegate):
             end = r.right() - 50  # miejsce na zakładkę
             match = idx.data(ROLE_MATCH)
             kind = match[1] if match else None
+            badge = v.fx_change(sid, "badge", kind)
             if kind in MATCH_PILLS:  # plakietka „♥ TERAZ” / „♥ ZA CHWILĘ” / „TWÓJ WYKONAWCA”
                 label = MATCH_PILLS[kind]
                 pw = QFontMetrics(self.PILL_FONT).horizontalAdvance(label) + 16
                 pill = QRectF(sx, r.center().y() - 9, pw, 18)
+                p.save()
+                if badge is not None:  # nowa plakietka wskakuje z lekkim podskokiem
+                    k = badge[0]
+                    s = .55 + .45 * (1 - (1 - k) ** 3) + .18 * math.sin(math.pi * k) * (1 - k)
+                    p.setOpacity(p.opacity() * min(1.0, k * 2.5))
+                    p.translate(pill.center())
+                    p.scale(s, s)
+                    p.translate(-pill.center())
                 if kind == "now":
                     p.setPen(Qt.NoPen)
                     p.setBrush(QColor(SPOTIFY))
@@ -1064,11 +1077,30 @@ class StationDelegate(QStyledItemDelegate):
                 p.setFont(self.PILL_FONT)
                 p.setPen(QColor("#06210f") if kind == "now" else alpha(SPOTIFY, 1 if kind == "soon" else .75))
                 p.drawText(pill, Qt.AlignCenter, label)
+                p.restore()
                 sx += pw + 10
             p.setFont(self.SONG_FONT)
             p.setPen(QColor(SPOTIFY) if kind == "now" else QColor(MUTED if not playing else TEXT))
-            text = QFontMetrics(self.SONG_FONT).elidedText("♪  " + song, Qt.ElideRight, int(end - sx))
-            p.drawText(QRectF(sx, r.top(), end - sx, r.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+            fm = QFontMetrics(self.SONG_FONT)
+            box = QRectF(sx, r.top(), end - sx, r.height())
+            ch = v.fx_change(sid, "song", song)
+            if ch is None:
+                p.drawText(box, Qt.AlignVCenter | Qt.AlignLeft, fm.elidedText("♪  " + song, Qt.ElideRight, int(box.width())))
+            else:  # nowy utwór: stary tytuł odpływa w górę, nowy wjeżdża od dołu
+                k, old = ch
+                e = 1 - (1 - k) ** 3
+                h = r.height() * .55
+                base = p.opacity()
+                p.save()
+                p.setClipRect(box.adjusted(0, 4, 0, -4))
+                if old:
+                    p.setOpacity(base * (1 - e))
+                    p.drawText(box.translated(0, -h * e), Qt.AlignVCenter | Qt.AlignLeft,
+                               fm.elidedText("♪  " + old, Qt.ElideRight, int(box.width())))
+                p.setOpacity(base * e)
+                p.drawText(box.translated(0, h * (1 - e)), Qt.AlignVCenter | Qt.AlignLeft,
+                           fm.elidedText("♪  " + song, Qt.ElideRight, int(box.width())))
+                p.restore()
         self._bookmark(p, opt.rect, sid, hov)
         p.restore()
 
@@ -1138,7 +1170,8 @@ class StationList(QListView):
     save_clicked = Signal(object)  # QModelIndex
     INTRO, STAGGER = .45, .035  # s animacji jednego wiersza, s opóźnienia na kolejny wiersz
     TAU = {"hover": .07, "sel": .09, "press": .05}  # s – stała czasowa dochodzenia do stanu
-    LIFE = {"ripple": .6, "pop": .55, "glow": 1.1}  # s trwania efektów jednorazowych
+    LIFE = {"ripple": .6, "pop": .55, "glow": 1.1,  # s trwania efektów jednorazowych
+            "move": .42, "appear": .38, "song": .45, "badge": .5}
 
     def __init__(self):
         super().__init__()
@@ -1149,6 +1182,92 @@ class StationList(QListView):
         self.icon_hover = None  # id stacji, nad której zakładką jest kursor
         self._press = None  # (id, czy na zakładce)
         self._last = time.monotonic()
+        self._before = None  # (id -> wiersz, przewinięcie) sprzed zmiany listy
+        self._settle_pending = False
+
+    # --- zmiany listy: wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają ---
+
+    def setModel(self, model):
+        super().setModel(model)
+        for sig in (model.layoutAboutToBeChanged, model.rowsAboutToBeRemoved, model.rowsAboutToBeInserted,
+                    model.modelAboutToBeReset):
+            sig.connect(self._snapshot)
+        for sig in (model.layoutChanged, model.rowsRemoved, model.rowsInserted, model.modelReset):
+            sig.connect(self._schedule_settle)
+
+    def _snapshot(self, *_):
+        """Położenie wierszy przed zmianą (sortowanie, filtr) – zapamiętane raz na całą serię zmian."""
+        if self._before is not None:
+            return
+        m = self.model()
+        self._before = ({self._sid(m.index(r, 0)): r for r in range(m.rowCount())},
+                        self.verticalScrollBar().value())
+
+    def _schedule_settle(self, *_):
+        if not self._settle_pending:
+            self._settle_pending = True
+            QTimer.singleShot(0, self._settle)
+
+    def _settle(self):
+        self._settle_pending = False
+        before, self._before = self._before, None
+        if before is None:
+            return
+        try:
+            self.executeDelayedItemsLayout()  # przewinięcie po zmianie musi być już policzone
+        except Exception:
+            pass
+        old, old_scroll = before
+        m, now, row = self.model(), time.monotonic(), StationDelegate.ROW
+        scroll = self.verticalScrollBar().value()
+        cap = self.viewport().height() + row  # z daleka wiersz wjeżdża zza krawędzi, nie z kilometra
+        moved = False
+        for r in range(m.rowCount()):
+            sid = self._sid(m.index(r, 0))
+            if sid in old:
+                dy = (old[sid] * row - old_scroll) - (r * row - scroll)
+                if dy:
+                    self._fx(sid)["move"] = (now, max(-cap, min(cap, float(dy))))
+                    moved = True
+            elif old:  # nowy wiersz (przy pierwszym wypełnieniu listy działa kaskada intro)
+                self._fx(sid)["appear"] = now
+                moved = True
+        if moved:
+            self._wake()
+
+    def fx_offset(self, sid):
+        """(przesunięcie w pionie, krycie) wiersza w trakcie przejazdu / pojawiania się."""
+        d = self.fx.get(sid)
+        if not d:
+            return 0.0, 1.0
+        now, dy, a = time.monotonic(), 0.0, 1.0
+        mv = d.get("move")
+        if mv:
+            k = (now - mv[0]) / self.LIFE["move"]
+            if k < 1:
+                dy = mv[1] * (1 - k) ** 3
+                if abs(mv[1]) > 1.5 * StationDelegate.ROW:  # daleki przejazd nad innymi wierszami – przygaś
+                    a = .45 + .55 * (1 - abs(dy) / abs(mv[1]))
+        ap = d.get("appear")
+        if ap:
+            k = (now - ap) / self.LIFE["appear"]
+            if k < 1:
+                a *= 1 - (1 - k) ** 3
+        return dy, a
+
+    def fx_change(self, sid, key, value):
+        """Wykrywa zmianę wartości (np. utworu) w wierszu: (postęp 0…1, poprzednia wartość) albo None."""
+        d = self._fx(sid)
+        mark = "_" + key
+        if mark in d and d[mark] != value:
+            d[key] = (time.monotonic(), d[mark])
+            self._wake()
+        d[mark] = value
+        ch = d.get(key)
+        if ch is None:
+            return None
+        k = (time.monotonic() - ch[0]) / self.LIFE[key]
+        return (k, ch[1]) if k < 1 else None
 
     # --- efekty ---
 
@@ -1230,6 +1349,8 @@ class StationList(QListView):
         now = time.monotonic()
         for d in self.fx.values():
             for key, v in d.items():
+                if key.startswith("_"):  # zapamiętane wartości (fx_change), nie animacje
+                    continue
                 if isinstance(v, list):
                     if v[0] != v[1]:
                         return True
@@ -1856,6 +1977,7 @@ class Window(QMainWindow):
         first = self.liked is None
         self.liked = spotify.LikedIndex(tracks)
         self._update_matches(notify=not first)
+        self._sp_check()
         if self.you_btn.isChecked():
             n = self.proxy.rowCount()
             self._flash(f"{len(tracks)} POLUBIONYCH · PASUJE TERAZ {n} STACJI" if n else
@@ -1907,7 +2029,6 @@ class Window(QMainWindow):
         if on and self.fav_btn.isChecked():
             self.fav_btn.setChecked(False)
         self.proxy.set_for_you(on)
-        self.view.intro()
         if not on:
             return
         if self.liked is None:
@@ -1928,7 +2049,6 @@ class Window(QMainWindow):
             self.you_btn.setChecked(False)
         self.settings.setValue("favorites/only", on)
         self.proxy.set_fav_only(on)
-        self.view.intro()
         if on and not self.favs:
             self._flash("NIE MASZ JESZCZE ULUBIONYCH – KLIKNIJ ZAKŁADKĘ PRZY STACJI", color=MUTED)
 
@@ -2125,6 +2245,10 @@ class Window(QMainWindow):
         sp, key = self._spotify(), self.song_key
         if sp is None or key is None or not sp.logged_in:
             return
+        if self.liked is not None and self.liked.match(*key)[0]:
+            # utwór jest w Polubionych (może w innej wersji niż ta, którą znajduje wyszukiwanie)
+            self.heart.set_liked(True, animate=False)
+            return
 
         def job():
             try:
@@ -2144,6 +2268,7 @@ class Window(QMainWindow):
         if sp is None:
             return
         on = not self.heart.liked
+        saved = self.liked.uris(*key) if self.liked is not None and not on else set()
         self.heart.set_busy(True)
         if not sp.logged_in:
             self._flash("ZALOGUJ SIĘ DO SPOTIFY W PRZEGLĄDARCE…", ms=spotify.LOGIN_TIMEOUT * 1000)
@@ -2151,13 +2276,19 @@ class Window(QMainWindow):
         def job():
             res = {"key": key, "done": True}
             try:
+                if saved:  # usuń wersje, które naprawdę są w Polubionych
+                    for uri in saved:
+                        sp.remove(uri)
+                    res.update(liked=False, removed=sorted(saved), msg=f"Usunięto z Polubionych: {key[0]} – {key[1]}")
+                    self.bus.spotify.emit(res)
+                    return
                 track = sp.find_track(*key)
                 if track is None:
                     res.update(error=True, msg=f"Nie znaleziono na Spotify: {key[0]} – {key[1]}")
                 else:
                     (sp.save if on else sp.remove)(track["uri"])
                     name = f"{track['artists']} – {track['name']}"
-                    res.update(track=[track.get("artist_list") or [track["artists"]], track["name"]])
+                    res.update(track=[track.get("artist_list") or [track["artists"]], track["name"], track["uri"]])
                     res.update(liked=on, msg=("Dodano do Polubionych: " if on else "Usunięto z Polubionych: ") + name)
             except spotify.SpotifyError as e:
                 res.update(error=True, msg=str(e))
@@ -2177,9 +2308,14 @@ class Window(QMainWindow):
     def on_spotify(self, res):
         if res.get("done"):
             self.heart.set_busy(False)
-            if res.get("track") and "liked" in res:
+            if (res.get("track") or res.get("removed")) and "liked" in res:
                 if self.liked is not None:  # Polubione w okienku od razu, bez czekania na odświeżenie
-                    (self.liked.add if res["liked"] else self.liked.remove)(*res["track"])
+                    if res.get("removed"):
+                        self.liked.remove_uris(res["removed"])
+                    elif res["liked"]:
+                        self.liked.add(*res["track"])
+                    else:
+                        self.liked.remove_uris([res["track"][2]])
                     try:
                         spotify.save_liked(self.liked_path, self.liked.tracks)
                     except OSError:
@@ -2188,7 +2324,10 @@ class Window(QMainWindow):
                 else:
                     self._load_liked()  # właśnie zalogowano – wczytaj Polubione
         if res.get("key") == self.song_key and "liked" in res:
-            self.heart.set_liked(res["liked"], animate=bool(res.get("done")))
+            liked = res["liked"]
+            if not res.get("done") and not liked and self.liked is not None and self.liked.match(*res["key"])[0]:
+                liked = True  # samo sprawdzenie (nie kliknięcie): lista Polubionych ma tu pierwszeństwo
+            self.heart.set_liked(liked, animate=bool(res.get("done")))
         if res.get("msg"):
             self._flash(res["msg"].upper(), error=res.get("error", False))
             self.heart.setToolTip(res["msg"])

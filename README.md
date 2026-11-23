@@ -61,7 +61,8 @@ wszystkie stacje, z Twoimi Polubionymi:
 Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” zostawia tylko pasujące stacje,
 od najlepszego dopasowania, a gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
 informuje. Lista Polubionych jest zapamiętywana w `%APPDATA%\OpenFM\liked.json` i odświeżana co 12 h;
-polubienie albo usunięcie utworu sercem działa od razu.
+polubienie albo usunięcie utworu sercem działa od razu. Serce jest pełne także wtedy, gdy w Polubionych
+masz inną wersję utworu (np. albumową zamiast singla) – kliknięcie usuwa właśnie tę wersję.
 
 Animacje: podczas grania od logo rozchodzą się fale, kropka „oddycha”, za logo świeci poświata, a pod tytułem
 tańczy dekoracyjne widmo (kształtowane przez equalizer; to nie jest prawdziwa analiza dźwięku). Przy łączeniu
@@ -69,7 +70,7 @@ wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany ty
 a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
 kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu.
 Wiersze listy płynnie się podświetlają i lekko wciskają, kliknięcie puszcza od kursora czerwoną falę,
-przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Animacje ciągłe
+przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują. Animacje ciągłe
 chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
 
 #### Equalizer i wyjście dźwięku (wymaga mpv)

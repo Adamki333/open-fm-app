@@ -251,7 +251,7 @@ class Spotify:
                 "url": (best.get("external_urls") or {}).get("spotify", "")}
 
     def liked_tracks(self, interactive=True, progress=None):
-        """Wszystkie Polubione: [[artyści], tytuł]. progress(pobrane, wszystkie) – opcjonalnie."""
+        """Wszystkie Polubione: [[artyści], tytuł, uri]. progress(pobrane, wszystkie) – opcjonalnie."""
         out, offset, total = [], 0, None
         while total is None or offset < total:
             page = self._api("GET", "/me/tracks", {"limit": 50, "offset": offset}, interactive) or {}
@@ -260,7 +260,7 @@ class Spotify:
             for it in items:
                 t = (it or {}).get("track") or (it or {}).get("item") or {}
                 if t.get("name"):
-                    out.append([[a["name"] for a in t.get("artists") or []], t["name"]])
+                    out.append([[a["name"] for a in t.get("artists") or []], t["name"], t.get("uri", "")])
             if progress:
                 progress(min(offset + 50, total), total)
             if not items:
@@ -303,8 +303,10 @@ def load_liked(path, max_age=LIKED_MAX_AGE):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if time.time() - data["fetched"] <= max_age:
-            return data["tracks"]
+        tracks = data["tracks"]
+        # starsza pamięć podręczna bez uri (sprzed 1.4) – pobierz od nowa, uri są potrzebne sercu
+        if time.time() - data["fetched"] <= max_age and all(len(tr) >= 3 for tr in tracks):
+            return tracks
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
@@ -321,31 +323,42 @@ def save_liked(path, tracks, fetched=None):
 
 
 class LikedIndex:
-    """Polubione ([[artyści], tytuł]) przygotowane do szybkiego porównywania z napisami z Open FM."""
+    """Polubione ([[artyści], tytuł, uri]) przygotowane do szybkiego porównywania z napisami z Open FM.
+    Ten sam utwór bywa na Spotify w kilku wersjach (singiel, album, radio edit) – dopasowanie idzie
+    po wykonawcy i tytule, a uris() zwraca dokładnie te wersje, które są w Polubionych."""
 
     def __init__(self, tracks):
-        self.tracks = [list(t) for t in tracks]
+        self.tracks = [[list(t[0]), t[1], t[2] if len(t) > 2 else ""] for t in tracks]
         self._build()
 
     def _build(self):
-        self.artists, self.songs = set(), set()
-        for artists, name in self.tracks:
+        self.artists, self.songs = set(), {}
+        for artists, name, uri in self.tracks:
             t = title_key(name)
             for a in artists:
                 for k in artist_keys(a):
                     self.artists.add(k)
-                    self.songs.add((k, t))
+                    self.songs.setdefault((k, t), set()).add(uri)
         self._memo = {}
 
-    def add(self, artists, name):
-        self.tracks.append([list(artists), name])
+    def add(self, artists, name, uri=""):
+        if uri and any(tr[2] == uri for tr in self.tracks):
+            return
+        self.tracks.append([list(artists), name, uri])
         self._build()
 
-    def remove(self, artists, name):
-        keys, t = set().union(*(artist_keys(a) for a in artists)) if artists else set(), title_key(name)
-        self.tracks = [tr for tr in self.tracks
-                       if not (title_key(tr[1]) == t and keys & set().union(*(artist_keys(a) for a in tr[0])))]
+    def remove_uris(self, uris):
+        uris = set(uris)
+        self.tracks = [tr for tr in self.tracks if tr[2] not in uris]
         self._build()
+
+    def uris(self, artist, title):
+        """uri Polubionych pasujących do utworu z Open FM (pusty zbiór – nie ma go w Polubionych)."""
+        t = title_key(title)
+        found = set()
+        for a in artist_keys(artist):
+            found |= self.songs.get((a, t), set())
+        return {u for u in found if u}
 
     def match(self, artist, title):
         """(utwór z Polubionych?, wykonawca z Polubionych?)"""
