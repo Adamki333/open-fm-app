@@ -18,6 +18,7 @@ import configparser
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -97,10 +98,46 @@ def load_stations():
             time.sleep(5)
 
 
+# Stacje partnerskie (VOX FM, ESKA…) mają w API inną postać utworów: „VOX FM: Ava Max” zamiast „Ava Max”,
+# znaki zapisane jako tekst „\u0026” zamiast „&” i dżingle nadawcy („VOX FM – W Rytmie Hitów”) w miejscu utworu.
+_ESCAPED = re.compile(r"\\u([0-9a-fA-F]{4})")
+_BRAND = re.compile(r"^([^:]{2,40}):\s+(\S.*)$")
+BRANDS = {"246": "VOX FM", "247": "ESKA Warszawa"}  # id stacji -> nadawca; kolejne wykrywane z przedrostka
+
+
+def _unescape(text):
+    return _ESCAPED.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def clean_song(sid, song):
+    """Wpis utworu z API bez przedrostka nadawcy i z poprawnymi znakami. Dżingiel dostaje "jingle": True."""
+    if not isinstance(song, dict):
+        return song
+    artist, title, text = (_unescape(str(song.get(k) or "")).strip() for k in ("artist", "title", "string"))
+    m = _BRAND.match(artist)
+    if m:
+        brand, artist = m.group(1).strip(), m.group(2).strip()
+        BRANDS[str(sid)] = brand
+        if text.startswith(m.group(1) + ":"):
+            text = text[len(m.group(1)) + 1:].strip()
+    out = dict(song, artist=artist, title=title, string=text)
+    if artist and artist == BRANDS.get(str(sid)):
+        out["jingle"] = True  # zapowiedź / reklama nadawcy, nie utwór
+    return out
+
+
+def clean_playlists(data):
+    for sid, entry in (data or {}).items():
+        if isinstance(entry, dict):
+            entry["currentSong"] = clean_song(sid, entry.get("currentSong"))
+            entry["playlist"] = [clean_song(sid, e) for e in entry.get("playlist") or []]
+    return data
+
+
 def load_playlists():
     """{station_id(str): {"currentSong": {...}, "playlist": [3 następne utwory w kolejce]}}"""
     try:
-        return get_json(f"{API}/radio/playlist")
+        return clean_playlists(get_json(f"{API}/radio/playlist"))
     except Exception:
         return {}
 

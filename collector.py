@@ -78,7 +78,30 @@ def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
     db.executescript(SCHEMA)
+    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+        fix_partner_plays(db)
+        db.execute("PRAGMA user_version = 1")
     return db
+
+
+def fix_partner_plays(db):
+    """Jednorazowo: wpisy zapisane przed poprawką openfm.clean_song – bez przedrostka nadawcy,
+    z poprawnymi znakami, bez dżingli. Zwraca (poprawionych, usuniętych)."""
+    fixed, removed = 0, 0
+    with db:
+        for pid, sid, artist, title, song in db.execute(
+                "SELECT id, station_id, artist, title, song FROM plays").fetchall():
+            c = openfm.clean_song(sid, {"artist": artist, "title": title, "string": song})
+            if c.get("jingle"):
+                db.execute("DELETE FROM plays WHERE id = ?", (pid,))
+                removed += 1
+            elif (c["artist"], c["title"], c["string"]) != (artist, title, song):
+                db.execute("UPDATE plays SET artist = ?, title = ?, song = ? WHERE id = ?",
+                           (c["artist"], c["title"], c["string"], pid))
+                fixed += 1
+        for sid in openfm.BRANDS:  # zapamiętane okna kolejki w starej postaci – zbudują się od nowa
+            db.execute("DELETE FROM state WHERE station_id = ?", (int(sid),))
+    return fixed, removed
 
 
 def save_stations(db, stations=None):
@@ -93,9 +116,9 @@ def save_stations(db, stations=None):
 
 
 def _item(entry):
-    """(artysta, tytuł, napis) z wpisu API albo None."""
+    """(artysta, tytuł, napis) z wpisu API albo None (brak utworu albo dżingiel nadawcy)."""
     song = (entry or {}).get("string") or ""
-    if not song.strip():
+    if not song.strip() or entry.get("jingle"):
         return None
     return ((entry.get("artist") or "").strip(), (entry.get("title") or "").strip(), song.strip())
 
@@ -132,7 +155,7 @@ def collect(db, data=None):
     """Jeden odczyt wszystkich stacji (data – gotowa odpowiedź /radio/playlist, np. z okienka).
     Zwraca liczbę dopisanych utworów."""
     if data is None:
-        data = get_json(f"{API}/radio/playlist")
+        data = openfm.clean_playlists(get_json(f"{API}/radio/playlist"))
     now = int(time.time())
     states = {sid: (json.loads(w), p) for sid, w, p in db.execute("SELECT station_id, window, prev FROM state")}
     added = 0
@@ -381,13 +404,13 @@ def now(db, top, min_plays, live, refresh):
     if not db.execute("SELECT 1 FROM stations LIMIT 1").fetchone():
         save_stations(db)
     if not live:
-        print(now_report(db, liked, get_json(f"{API}/radio/playlist"), top, min_plays))
+        print(now_report(db, liked, openfm.clean_playlists(get_json(f"{API}/radio/playlist")), top, min_plays))
         return
     tracker = openfm.SongTracker()
     hist, hist_at, last = None, 0.0, None
     while True:
         try:
-            data = tracker.filter(get_json(f"{API}/radio/playlist"))
+            data = tracker.filter(openfm.clean_playlists(get_json(f"{API}/radio/playlist")))
             if time.time() - hist_at > 600:  # historia zmienia się powoli – licz ją co 10 min
                 hist, hist_at = history_scores(db, liked, min_plays), time.time()
             text = now_report(db, liked, data, top, min_plays, hist)

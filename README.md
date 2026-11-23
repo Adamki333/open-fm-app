@@ -169,6 +169,9 @@ Enter = pełna lista, `q` = wyjście. Podczas grania `q` (w mpv) lub `Ctrl+C` wr
 
 - Lista stacji i bieżące utwory pochodzą z API `open.fm/api` (`/radio/stations`, `/radio/playlist`).
   Pole `playlist` to kolejka 3 następnych utworów (nie historia) – stąd „Za chwilę:” pod tytułem.
+- Stacje partnerskie (VOX FM, Radio ESKA) podają w API wykonawcę z nazwą nadawcy („ESKA Warszawa: Ava Max”),
+  znaki jako tekst `&` i własne dżingle w miejscu utworu. Program usuwa przedrostek, poprawia znaki,
+  a dżingli nie zapisuje do historii – dzięki temu działają tam serce, „♥ TERAZ” i punkty z historii.
 - Adres streamu jest podpisywany tokenem z `/user/token`, a potem przekazywany odtwarzaczowi.
 - W tle co 3 s sprawdzany jest aktualny utwór (odpowiedź API jest kompresowana, więc to ok. 6 KB/s),
   a zmiany są wypisywane w konsoli. Chwilowe „powroty” poprzedniego utworu w odpowiedziach API są pomijane.
