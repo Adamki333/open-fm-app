@@ -43,15 +43,21 @@ pythonw openfm_gui.py     # bez okna konsoli; python openfm_gui.py też działa
 
 Ciemne okno (PySide6) z listą stacji, wyszukiwarką (Ctrl+F), aktualnym utworem, przyciskiem play/stop
 i sercem „dodaj do Polubionych na Spotify”.
-Kliknięcie albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Domyślna stacja z `openfm.ini`
-startuje od razu. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
+Kliknięcie albo Enter na stacji = odtwarzanie, Esc czyści wyszukiwarkę. Ma własną ikonę na pasku zadań (`openfm.ico`), więc nie miesza się z innymi programami Pythona.
 Stacje premium (wymagają konta w Open FM) są w okienku ukryte.
+
+**Ustawienia** – przycisk „Ustawienia” (Ctrl+,) otwiera osobne okno, w którym zmiany działają od razu:
+
+- **domyślna stacja** – konkretna albo „Ostatnio grana stacja”; bez wyboru okienko bierze stację z `openfm.ini`,
+- **włączaj radio od razu po uruchomieniu** – wyłączone: domyślna stacja czeka w nagłówku na przycisk play,
+- **Spotify** – połączenie (logowanie w przeglądarce), zmiana Client ID i wylogowanie,
+- **wyjście dźwięku** i **equalizer** (niżej).
 
 **Ulubione stacje** – zakładka po prawej stronie wiersza (kontur pojawia się po najechaniu) albo Ctrl+D
 na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze
 na górze listy, a przycisk „Ulubione” pokazuje tylko je. Zapisują się w `%APPDATA%\OpenFM\OpenFM.ini`.
 
-**Dla Ciebie (Polubione na Spotify)** – po zalogowaniu do Spotify (serce) okienko porównuje to, co grają
+**Dla Ciebie (Polubione na Spotify)** – po połączeniu ze Spotify (Ustawienia) okienko porównuje to, co grają
 wszystkie stacje, z Twoimi Polubionymi:
 
 - zielona plakietka **♥ TERAZ** – stacja gra właśnie utwór z Twoich Polubionych (tytuł też jest zielony),
@@ -75,17 +81,17 @@ Animacje: podczas grania od logo rozchodzą się fale, kropka „oddycha”, za 
 tańczy dekoracyjne widmo (kształtowane przez equalizer; to nie jest prawdziwa analiza dźwięku). Przy łączeniu
 wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany tytułu utworu przesuwają się w pionie,
 a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
-kaskadą po wczytaniu, equalizer wysuwa się płynnie, a suwaki dojeżdżają do wybranego presetu.
+kaskadą po wczytaniu, suwaki equalizera dojeżdżają do wybranego presetu, a przełączniki w ustawieniach przesuwają się płynnie.
 Wiersze listy płynnie się podświetlają i lekko wciskają, kliknięcie puszcza od kursora czerwoną falę,
 przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, znikające odpływają w lewo i gasną, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują. Animacje ciągłe
 chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
 
 #### Equalizer i wyjście dźwięku (wymaga mpv)
 
-- **Wyjście dźwięku** – lista rozwijana obok wyszukiwarki (np. głośnik Bluetooth). Odświeża się przy każdym
+- **Wyjście dźwięku** – lista rozwijana w Ustawieniach (np. głośnik Bluetooth). Odświeża się przy każdym
   rozwinięciu; wybór jest zapamiętany. Jeśli zapisane urządzenie jest akurat niedostępne (np. głośnik wyłączony),
   radio gra na domyślnym urządzeniu systemu, żeby nie milczało.
-- **Equalizer** – przycisk „Equalizer”: 10 pasm (32 Hz – 16 kHz, ±12 dB) i presety, w tym trzy pod **JBL Charge 5**
+- **Equalizer** – w Ustawieniach: 10 pasm (32 Hz – 16 kHz, ±12 dB) i presety, w tym trzy pod **JBL Charge 5**
   (zbalansowany, wokal, wieczór), „Bas” i „Jasny”. Dwuklik na suwaku = 0 dB. Presety to punkty wyjścia dobrane
   „na papierze”, nie na słuch – dostrój suwakami. Przy dodatnich wzmocnieniach program sam obniża głośność,
   żeby uniknąć przesterowania.
@@ -107,11 +113,12 @@ Jednorazowa konfiguracja (Spotify nie pozwala na to bez własnej aplikacji):
 
 1. Na [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) utwórz aplikację (*Create app*).
 2. *Redirect URI*: `http://127.0.0.1:8888/callback`, zaznacz *Web API*.
-3. Kliknij serce w Open FM i wklej *Client ID* aplikacji – potem otworzy się przeglądarka z logowaniem do Spotify.
+3. W Open FM otwórz Ustawienia → „Połącz ze Spotify” (albo kliknij serce) i wklej *Client ID* aplikacji – potem
+   otworzy się przeglądarka z logowaniem do Spotify.
 
 Aplikacje Spotify w trybie deweloperskim działają tylko dla kont dopisanych w *User Management* aplikacji
 (Twoje konto właściciela jest tam od razu), a od lutego 2026 Spotify wymaga, żeby właściciel takiej aplikacji
-miał Premium. Prawy przycisk na sercu: zmiana Client ID albo wylogowanie. Client ID i token logowania
+miał Premium. Zmiana Client ID i wylogowanie są w Ustawieniach (prawy przycisk na sercu też je otwiera). Client ID i token logowania
 (bez hasła) są w `%APPDATA%\OpenFM\OpenFM.ini`. Logowanie potrzebuje wolnego portu 8888.
 
 ### Historia stacji i polecanie pod Twoje Polubione (`collector.py`)

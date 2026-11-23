@@ -33,7 +33,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QLi
                            QStandardItemModel)
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QFrame,
-                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMenu,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow,
                                QPushButton, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import collector
@@ -217,7 +217,8 @@ QPushButton#eqbtn {{ background: {PANEL}; border: 1px solid {PANEL_HI}; border-r
 QPushButton#eqbtn:hover {{ border: 1px solid #3a3a44; }}
 QPushButton#eqbtn:checked {{ background: {ROW_SEL}; border: 1px solid {ACCENT}; color: {ACCENT_HI}; }}
 QPushButton#eqbtn:disabled {{ color: #55555f; }}
-QFrame#eq {{ background: {PANEL}; border-radius: 14px; }}
+QFrame#eq, QFrame#card {{ background: {PANEL}; border-radius: 14px; }}
+QWidget#settings {{ background: {BG}; }}
 QSlider::groove:vertical {{ background: #2a2a33; width: 4px; border-radius: 2px; }}
 QSlider::handle:vertical {{ background: {TEXT}; height: 16px; width: 16px; margin: 0 -6px; border-radius: 8px; }}
 QSlider::handle:vertical:hover {{ background: {ACCENT_HI}; }}
@@ -1622,45 +1623,223 @@ class EqPanel(QFrame):
             self.changed.emit(g)
 
 
-class Reveal(QWidget):
-    """Kontener, który płynnie wysuwa (i chowa) swoją zawartość; GAP = odstęp pod nią, też wysuwany."""
-    GAP = 12
+def dark_titlebar(widget):
+    """Ciemny pasek tytułu okna (Windows 10/11)."""
+    if sys.platform != "win32":
+        return
+    try:
+        on = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(int(widget.winId()), 20, ctypes.byref(on), 4)
+    except Exception:
+        pass
 
-    def __init__(self, child):
+
+def gear_icon(color=TEXT):
+    pm = QPixmap(48, 48)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(24, 24)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    for i in range(8):  # zęby
+        p.save()
+        p.rotate(i * 45)
+        p.drawRoundedRect(QRectF(-4.5, -20, 9, 10), 2, 2)
+        p.restore()
+    ring = QPainterPath()
+    ring.addEllipse(QPointF(0, 0), 14.5, 14.5)
+    hole = QPainterPath()
+    hole.addEllipse(QPointF(0, 0), 6.5, 6.5)
+    p.drawPath(ring.subtracted(hole))
+    p.end()
+    return QIcon(pm)
+
+
+class Switch(QAbstractButton):
+    """Przełącznik wł./wył. z płynnie przesuwaną gałką."""
+
+    def __init__(self, checked=False):
         super().__init__()
-        self.child = child
-        child.setParent(self)
-        self.opened = False
-        self.setFixedHeight(0)
-        self.hide()
-        self.anim = QVariantAnimation(self, duration=300)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(46, 26)
+        self.k = 1.0 if checked else 0.0
+        self.anim = QVariantAnimation(self, duration=220)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.anim.valueChanged.connect(self._height)
-        self.anim.finished.connect(lambda: None if self.opened else self.hide())
+        self.anim.valueChanged.connect(self._step)
+        self.toggled.connect(self._go)
 
-    def _full(self):
-        return self.child.sizeHint().height() + self.GAP
-
-    def set_open(self, on):
-        self.opened = on
-        if on:
-            self.show()
+    def _go(self, on):
         self.anim.stop()
-        self.anim.setStartValue(self.height())
-        self.anim.setEndValue(self._full() if on else 0)
+        self.anim.setStartValue(self.k)
+        self.anim.setEndValue(1.0 if on else 0.0)
         self.anim.start()
 
-    def _height(self, h):
-        self.setFixedHeight(int(h))
-        self._place()
+    def _step(self, v):
+        self.k = v
+        self.update()
 
-    def _place(self):
-        f = self._full()
-        self.child.setGeometry(0, self.height() - f, self.width(), f - self.GAP)
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(mix("#3a3a44", ACCENT, self.k))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        p.setBrush(QColor(TEXT))
+        p.drawEllipse(QRectF(r.left() + 3 + (r.width() - 6 - d) * self.k, r.top() + 3, d, d))
 
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._place()
+
+class SettingsWindow(QWidget):
+    """Ustawienia: domyślna stacja i autoodtwarzanie, Spotify, wyjście dźwięku, equalizer.
+    Każda zmiana działa od razu – bez „Zapisz”."""
+
+    def __init__(self, win):
+        super().__init__(win, Qt.Window)
+        self.win = win
+        self.setObjectName("settings")
+        self.setWindowTitle("Ustawienia – Open FM")
+        self.setMinimumWidth(660)
+        self._dark_done = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(12)
+
+        card, box = self._card("ODTWARZANIE")
+        row = QHBoxLayout()
+        row.addWidget(self._text("Domyślna stacja"), 1)
+        self.station_box = QComboBox()
+        self.station_box.setMinimumWidth(320)
+        self.station_box.setMaxVisibleItems(18)
+        self.station_box.addItem("Ostatnio grana stacja", "last")
+        self.station_box.activated.connect(self._station_picked)
+        row.addWidget(self.station_box)
+        box.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self._text("Włączaj radio od razu po uruchomieniu"), 1)
+        self.autoplay = Switch(win.autoplay())
+        self.autoplay.toggled.connect(lambda on: win.settings.setValue("player/autoplay", "true" if on else "false"))
+        row.addWidget(self.autoplay)
+        box.addLayout(row)
+        lay.addWidget(card)
+
+        card, box = self._card("SPOTIFY")
+        self.sp_status = self._text("")
+        self.sp_status.setWordWrap(True)
+        box.addWidget(self.sp_status)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.sp_connect = self._button("Połącz ze Spotify", win._connect_spotify)
+        self.sp_client = self._button("Zmień Client ID…", win._change_client_id)
+        self.sp_logout = self._button("Wyloguj", win._spotify_logout)
+        for b in (self.sp_connect, self.sp_client, self.sp_logout):
+            row.addWidget(b)
+        row.addStretch()
+        box.addLayout(row)
+        lay.addWidget(card)
+
+        card, box = self._card("WYJŚCIE DŹWIĘKU")
+        box.addWidget(win.device_box)
+        lay.addWidget(card)
+
+        lay.addWidget(win.eq)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.close_btn = self._button("Zamknij", self.close)
+        row.addWidget(self.close_btn)
+        lay.addLayout(row)
+        QShortcut(QKeySequence("Esc"), self, activated=self.close)
+
+    def _card(self, title):
+        card = QFrame(objectName="card")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(24, 16, 24, 18)
+        box.setSpacing(12)
+        lab = QLabel(title)
+        f = QFont(FONT, 9)
+        f.setBold(True)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 1)
+        lab.setFont(f)
+        lab.setStyleSheet(f"color: {MUTED};")
+        box.addWidget(lab)
+        return card, box
+
+    @staticmethod
+    def _text(text):
+        lab = QLabel(text)
+        lab.setFont(QFont(FONT, 10))
+        lab.setStyleSheet(f"color: {TEXT};")
+        return lab
+
+    @staticmethod
+    def _button(text, slot):
+        b = QPushButton(text, objectName="eqbtn")
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(lambda: slot())
+        return b
+
+    def set_stations(self, stations):
+        """Lista do wyboru domyślnej stacji (bez premium) i zaznaczenie obecnego ustawienia."""
+        box = self.station_box
+        box.blockSignals(True)
+        while box.count() > 1:
+            box.removeItem(1)
+        for s in stations:
+            if not s.get("premium"):
+                box.addItem(s["name"], s["slug"])
+        key = self.win.default_key()
+        if key and key != "last":
+            match = openfm.find_station(stations, key)
+            key = match["slug"] if match else "last"
+        box.setCurrentIndex(max(box.findData(key or "last"), 0))
+        box.blockSignals(False)
+
+    def _station_picked(self, _):
+        self.win.settings.setValue("player/default", self.station_box.currentData())
+
+    def refresh(self):
+        """Stan połączenia ze Spotify."""
+        w = self.win
+        has_id = spotify.valid_client_id(str(w.settings.value("spotify/client_id", "") or ""))
+        logged = bool(w.settings.value("spotify/refresh_token", ""))
+        color = MUTED
+        if not has_id:
+            text = ("Nie połączono. Po połączeniu serce dodaje grany utwór do Polubionych, "
+                    "a „Dla Ciebie” poleca stacje pod Twoje Polubione.")
+        elif not logged:
+            text = ("Zaloguj się w przeglądarce, która się otworzyła…" if w.liked_loading else
+                    "Nie zalogowano – „Połącz ze Spotify” otworzy przeglądarkę z logowaniem.")
+        elif w.liked_loading and w.liked is None:
+            text, color = "Połączono · wczytuję Polubione…", SPOTIFY
+        else:
+            n = f" · {len(w.liked.tracks)} Polubionych" if w.liked is not None else ""
+            text, color = f"Połączono ze Spotify{n}", SPOTIFY
+        self.sp_status.setText(text)
+        self.sp_status.setStyleSheet(f"color: {color};")
+        self.sp_connect.setVisible(not logged)
+        self.sp_connect.setEnabled(not w.liked_loading)
+        self.sp_client.setEnabled(has_id)
+        self.sp_logout.setEnabled(logged)
+
+    def open(self):
+        self.refresh()
+        if self.isVisible():
+            self.raise_()
+            self.activateWindow()
+            return
+        self.adjustSize()
+        self.move(self.win.frameGeometry().center() - self.rect().center())
+        self.show()
+        self.close_btn.setFocus()  # bez czerwonej ramki na pierwszej liście
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._dark_done:
+            self._dark_done = True
+            dark_titlebar(self)
 
 
 def search_icon():
@@ -1738,6 +1917,7 @@ class Window(QMainWindow):
         self.eq_timer.timeout.connect(self._apply_eq_live)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self._fav_shortcut)
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.settings_win.open())
         self.liked_timer = QTimer(self, interval=spotify.LIKED_MAX_AGE * 1000)  # odświeżanie Polubionych
         self.liked_timer.timeout.connect(lambda: self._load_liked(force=True))
         self.liked_timer.start()
@@ -1772,11 +1952,11 @@ class Window(QMainWindow):
         text.addStretch()
         row.addLayout(text, 1)
         self.heart = HeartButton()
-        self.heart.setToolTip("Dodaj do Polubionych na Spotify (prawy przycisk – ustawienia)")
+        self.heart.setToolTip("Dodaj do Polubionych na Spotify (prawy przycisk – ustawienia Spotify)")
         self.heart.setEnabled(False)
         self.heart.clicked.connect(self.like)
         self.heart.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.heart.customContextMenuRequested.connect(self._spotify_menu)
+        self.heart.customContextMenuRequested.connect(lambda _: self.settings_win.open())
         row.addWidget(self.heart)
         self.btn = PlayButton()
         self.btn.clicked.connect(self.toggle)
@@ -1798,11 +1978,6 @@ class Window(QMainWindow):
         self.search.returnPressed.connect(self._search_enter)
         self.search.down.connect(self._to_list)
         bar.addWidget(self.search, 1)
-        self.device_box = DeviceCombo()
-        self.device_box.setFixedWidth(220)
-        self.device_box.about_to_open.connect(self._refresh_devices)
-        self.device_box.activated.connect(self._device_picked)
-        bar.addWidget(self.device_box)
         self.fav_btn = QPushButton("  Ulubione", objectName="eqbtn")
         icon = QIcon(bookmark_icon(0, TEXT))
         icon.addPixmap(bookmark_icon(1, ACCENT_HI), QIcon.Normal, QIcon.On)
@@ -1823,18 +1998,21 @@ class Window(QMainWindow):
                                 "(albo Twoich wykonawców) – od najlepszego dopasowania")
         self.you_btn.toggled.connect(self._for_you)
         bar.addWidget(self.you_btn)
-        self.eq_btn = QPushButton("Equalizer", objectName="eqbtn")
-        self.eq_btn.setCheckable(True)
-        self.eq_btn.setCursor(Qt.PointingHandCursor)
-        self.eq_btn.toggled.connect(self._toggle_eq)
-        bar.addWidget(self.eq_btn)
+        self.set_btn = QPushButton("  Ustawienia", objectName="eqbtn")
+        self.set_btn.setIcon(gear_icon())
+        self.set_btn.setCursor(Qt.PointingHandCursor)
+        self.set_btn.setToolTip("Domyślna stacja, Spotify, głośnik i equalizer (Ctrl+,)")
+        self.set_btn.clicked.connect(lambda: self.settings_win.open())
+        bar.addWidget(self.set_btn)
         body.addLayout(bar)
         body.addSpacing(12)
 
+        # w oknie Ustawienia (SettingsWindow)
+        self.device_box = DeviceCombo()
+        self.device_box.about_to_open.connect(self._refresh_devices)
+        self.device_box.activated.connect(self._device_picked)
         self.eq = EqPanel(gains)
         self.eq.changed.connect(self._eq_changed)
-        self.eq_box = Reveal(self.eq)
-        body.addWidget(self.eq_box)
 
         self.model = QStandardItemModel(self)
         self.proxy = StationFilter()
@@ -1858,9 +2036,10 @@ class Window(QMainWindow):
         body.addWidget(self.view, 1)
         col.addLayout(body, 1)
 
+        self.settings_win = SettingsWindow(self)
         if not self.has_mpv:
             hint = "Wymaga odtwarzacza mpv (winget install mpv) – ffplay nie obsługuje tej funkcji."
-            for w in (self.device_box, self.eq_btn):
+            for w in (self.device_box, self.eq):
                 w.setEnabled(False)
                 w.setToolTip(hint)
 
@@ -1868,13 +2047,9 @@ class Window(QMainWindow):
         super().showEvent(e)
         if self.windowOpacity() == 0 and self.fade_in.state() != QPropertyAnimation.Running:
             self.fade_in.start()
-        if not self._dark_done and sys.platform == "win32":  # ciemny pasek tytułu (Windows 10/11)
+        if not self._dark_done:
             self._dark_done = True
-            try:
-                on = ctypes.c_int(1)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.winId()), 20, ctypes.byref(on), 4)
-            except Exception:
-                pass
+            dark_titlebar(self)
 
     # --- wyjście dźwięku ---
 
@@ -1912,9 +2087,6 @@ class Window(QMainWindow):
             self.link.send("set_property", "audio-device", self._effective_device())
 
     # --- equalizer ---
-
-    def _toggle_eq(self, on):
-        self.eq_box.set_open(on)
 
     def _eq_changed(self, gains):
         self.head.gains = list(gains)
@@ -2022,6 +2194,7 @@ class Window(QMainWindow):
 
     def on_liked(self, tracks):
         self.liked_loading = False
+        self.settings_win.refresh()
         if tracks is None:
             return
         first = self.liked is None
@@ -2123,6 +2296,7 @@ class Window(QMainWindow):
         self.set_current(station)
         self.set_state("connecting")
         self.player.play(station)
+        self.settings.setValue("player/last", station["slug"])
 
     def toggle(self):
         if self.state != "idle":
@@ -2130,8 +2304,7 @@ class Window(QMainWindow):
             self.link.detach()
             self.set_state("idle")
         elif self.current:
-            self.set_state("connecting")
-            self.player.play(self.current)
+            self.play(self.current)
         elif self.view.currentIndex().isValid():
             self.play(self.view.currentIndex().data(ROLE_STATION))
 
@@ -2236,15 +2409,32 @@ class Window(QMainWindow):
         self._fill()
         self.view.intro()
         self._load_liked()
-        key = openfm.default_station()
-        # numer z openfm.ini odnosi się do pełnej listy (jak w menu konsolowym), więc szukaj w niej
-        match = openfm.find_station(stations, key) if key else None
+        self.settings_win.set_stations(stations)
+        match = self._default_station(stations)
         if match and not match.get("premium"):
-            self.play(match)
+            if self.autoplay():
+                self.play(match)
+            else:  # bez autoodtwarzania: stacja czeka w nagłówku na play
+                self.set_current(match)
+                self.set_state("idle")
             idx = self.proxy.mapFromSource(self._item(match).index())
             self.view.setCurrentIndex(idx)
             # po chwili, gdy lista zdąży się ułożyć – inaczej scrollTo nie ma efektu
             QTimer.singleShot(150, lambda: self.view.scrollTo(idx, QListView.PositionAtCenter))
+
+    def autoplay(self):
+        return str(self.settings.value("player/autoplay", "true")).lower() == "true"
+
+    def default_key(self):
+        """Slug domyślnej stacji albo "last" (ostatnio grana); bez ustawienia – stacja z openfm.ini."""
+        return str(self.settings.value("player/default", "") or "") or openfm.default_station()
+
+    def _default_station(self, stations):
+        key = self.default_key()
+        if key == "last":
+            key = str(self.settings.value("player/last", "") or "")
+        # numer z openfm.ini odnosi się do pełnej listy (jak w menu konsolowym), więc szukaj w niej
+        return openfm.find_station(stations, key) if key else None
 
     def on_playlists(self, data):
         self.playlists = data
@@ -2302,18 +2492,23 @@ class Window(QMainWindow):
 
     def _sp_save_token(self, token):
         self.settings.setValue("spotify/refresh_token", token)
+        self.settings_win.refresh()
 
-    def _spotify_menu(self, pos):
-        menu = QMenu(self)
-        menu.addAction("Zmień Client ID aplikacji Spotify…", self._change_client_id)
-        out = menu.addAction("Wyloguj ze Spotify", self._spotify_logout)
-        out.setEnabled(bool(self.settings.value("spotify/refresh_token", "")))
-        menu.exec(self.heart.mapToGlobal(pos))
+    def _connect_spotify(self):
+        """Logowanie do Spotify (przeglądarka) i wczytanie Polubionych – z okna Ustawienia."""
+        sp = self._spotify(ask=True)
+        if sp is None:
+            return
+        if not sp.logged_in:
+            self._flash("ZALOGUJ SIĘ DO SPOTIFY W PRZEGLĄDARCE…", ms=spotify.LOGIN_TIMEOUT * 1000)
+        self._load_liked(force=True, interactive=True)
+        self.settings_win.refresh()
 
     def _change_client_id(self):
         if self._ask_client_id():
             self._spotify()
             self._sp_check()
+        self.settings_win.refresh()
 
     def _spotify_logout(self):
         if self.sp is not None:
@@ -2323,6 +2518,7 @@ class Window(QMainWindow):
         self._clear_matches()
         self.you_btn.setChecked(False)
         self._flash("WYLOGOWANO ZE SPOTIFY")
+        self.settings_win.refresh()
 
     def _set_song_key(self, key):
         if key == self.song_key:
@@ -2420,6 +2616,7 @@ class Window(QMainWindow):
             if not res.get("done") and not liked and self.liked is not None and self.liked.match(*res["key"])[0]:
                 liked = True  # samo sprawdzenie (nie kliknięcie): lista Polubionych ma tu pierwszeństwo
             self.heart.set_liked(liked, animate=bool(res.get("done")))
+        self.settings_win.refresh()
         if res.get("msg"):
             self._flash(res["msg"].upper(), error=res.get("error", False))
             self.heart.setToolTip(res["msg"])
@@ -2438,6 +2635,7 @@ class Window(QMainWindow):
         self.flash_text = None
 
     def closeEvent(self, e):
+        self.settings_win.close()
         self.player.stop()
         self.link.detach()
         super().closeEvent(e)
