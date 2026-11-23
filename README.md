@@ -64,7 +64,9 @@ Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” 
 od najlepszego dopasowania. Punkty: polubiony utwór teraz 3, Twój wykonawca teraz 1,5, każdy polubiony utwór
 w kolejce 1, każdy Twój wykonawca w kolejce 0,4, a z historii 3 × udział Polubionych + 2 × udział Twoich
 wykonawców. Historię okienko zapisuje samo, póki jest otwarte (`%APPDATA%\OpenFM\historia.sqlite`, ta sama baza
-co `collector.py`); stacja wchodzi do niej po 30 zapisanych utworach, czyli po ok. 2 h działania. Gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
+co `collector.py`); stacja wchodzi do niej po 30 zapisanych utworach, czyli po ok. 2 h działania.
+Historia obejmuje ostatnie 30 dni – starsze wpisy usuwają się same, więc baza nie rośnie bez końca
+(ok. 180 MB), a ranking pokazuje, co stacje grają teraz. Gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
 informuje. Lista Polubionych jest zapamiętywana w `%APPDATA%\OpenFM\liked.json` i odświeżana co 12 h;
 polubienie albo usunięcie utworu sercem działa od razu. Serce jest pełne także wtedy, gdy w Polubionych
 masz inną wersję utworu (np. albumową zamiast singla) – kliknięcie usuwa właśnie tę wersję.

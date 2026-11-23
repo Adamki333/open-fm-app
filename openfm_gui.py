@@ -2194,7 +2194,7 @@ class Window(QMainWindow):
         ev = threading.Event()
         tracker = openfm.SongTracker()
         db = self._history_db(stations)
-        saved_at = scored_at = 0.0
+        saved_at = scored_at = pruned_at = 0.0
         while True:
             data = tracker.filter(openfm.load_playlists())
             if data:
@@ -2204,6 +2204,10 @@ class Window(QMainWindow):
                 saved_at = now
                 try:
                     collector.collect(db, data)
+                    if now - pruned_at >= collector.PRUNE_EVERY or not pruned_at:
+                        pruned_at = now
+                        if collector.prune(db):  # historia trzyma ostatnie 30 dni
+                            self.history_dirty = True
                 except Exception:
                     pass  # historia to dodatek – błąd zapisu nie może zatrzymać odświeżania listy
             liked = self.liked

@@ -36,6 +36,8 @@ from openfm import API, get_json
 INTERVAL = 60  # s; kolejka (bieżący + 3 następne) obejmuje ok. 12 min, ale niektóre stacje nie mają kolejki
 STATIONS_REFRESH = 6 * 3600  # s; co tyle odświeżana jest lista nazw stacji
 MIN_PLAYS = 30  # stacje z mniejszą liczbą zebranych utworów nie trafiają do rankingu
+HISTORY_DAYS = 30  # starsze wpisy są usuwane – ranking odzwierciedla to, co stacje grają teraz, a baza nie rośnie
+PRUNE_EVERY = 6 * 3600  # s; co tyle (w pętli zbierania) usuwane są stare wpisy
 
 
 def settings_dir():
@@ -58,6 +60,7 @@ CREATE TABLE IF NOT EXISTS plays (
     inferred INTEGER NOT NULL     -- 1 = nie widziany jako bieżący, ale był w kolejce między odczytami
 );
 CREATE INDEX IF NOT EXISTS plays_station ON plays(station_id);
+CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at);
 CREATE TABLE IF NOT EXISTS stations (
     id INTEGER PRIMARY KEY, name TEXT, slug TEXT, premium INTEGER, updated INTEGER
 );
@@ -115,6 +118,16 @@ def new_plays(window, old, prev):
     return [(cur, False)], True  # przerwa w odczytach albo stacja bez kolejki
 
 
+def prune(db, days=HISTORY_DAYS):
+    """Usuwa wpisy starsze niż `days` dni. Zwraca liczbę usuniętych utworów.
+    Miejsce po nich SQLite wykorzystuje na nowe wpisy, więc plik przestaje rosnąć."""
+    cutoff = int(time.time()) - days * 86400
+    with db:
+        removed = db.execute("DELETE FROM plays WHERE played_at < ?", (cutoff,)).rowcount
+        db.execute("DELETE FROM state WHERE updated < ?", (cutoff,))  # stacje dawno nieobecne w API
+    return removed
+
+
 def collect(db, data=None):
     """Jeden odczyt wszystkich stacji (data – gotowa odpowiedź /radio/playlist, np. z okienka).
     Zwraca liczbę dopisanych utworów."""
@@ -147,12 +160,18 @@ def collect(db, data=None):
 
 def run_loop(db, interval):
     print(f"Zbieram historię wszystkich stacji co {interval} s – Ctrl+C kończy.", flush=True)
-    stations_at = 0.0
+    stations_at = pruned_at = 0.0
     while True:
         try:
             if time.time() - stations_at > STATIONS_REFRESH:
                 save_stations(db)
                 stations_at = time.time()
+            if time.time() - pruned_at > PRUNE_EVERY:
+                removed = prune(db)
+                pruned_at = time.time()
+                if removed:
+                    print(f"{time.strftime('%H:%M')}  usunięto {removed} wpisów starszych niż {HISTORY_DAYS} dni",
+                          flush=True)
             added = collect(db)
             total = db.execute("SELECT COUNT(*) FROM plays").fetchone()[0]
             print(f"{time.strftime('%H:%M')}  +{added} utworów (razem {total})", flush=True)
@@ -414,6 +433,7 @@ def main():
         if not db.execute("SELECT 1 FROM stations LIMIT 1").fetchone():
             save_stations(db)
         collect(db)
+        prune(db)
     else:
         openfm.set_console_icon()
         try:
