@@ -334,6 +334,13 @@ def history_bonus(ps, pa):
 
 
 HISTORY_FIT = .25  # od takiego udziału (Polubione + Twoi wykonawcy) stacja jest „Dla Ciebie” nawet bez trafienia teraz
+LIVE_WEIGHT = .05  # bieżący utwór i kolejka tylko rozstrzygają między stacjami o podobnej historii
+
+
+def station_score(live, hist=None):
+    """Punkty stacji w „Dla Ciebie”: głównie to, co stacja gra na co dzień (historia), a to, co leci teraz
+    (live z spotify.recommend, zwykle 0…6), dokłada najwyżej kilka setnych – nie przestawia rankingu."""
+    return (history_bonus(hist[1], hist[2]) if hist else 0.0) + LIVE_WEIGHT * live
 
 
 def history_scores(db, liked, min_plays=MIN_PLAYS):
@@ -404,10 +411,10 @@ def now_report(db, liked, data, top, min_plays, hist=None):
             why.append("za chwilę ♥ " + ", ".join(soon_songs))
         if soon_artists:
             why.append(f"w kolejce {soon_artists}× Twój wykonawca")
-        if int(sid) in hist:
-            n, ps, pa = hist[int(sid)]
-            score += history_bonus(ps, pa)
-            why.append(f"historia: {ps:.0%} Polubionych, {pa:.0%} Twoich wykonawców")
+        h = hist.get(int(sid))
+        if h:
+            why.insert(0, f"historia: {h[1]:.0%} Polubionych, {h[2]:.0%} Twoich wykonawców")
+        score = station_score(score, h)
         if score > 0:
             recs.append((score, label, slug, cur[2], why))
 

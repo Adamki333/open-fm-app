@@ -2215,16 +2215,20 @@ class Window(QMainWindow):
         changed, fresh = False, []
         for sid, it in self.items.items():
             entry = self.playlists.get(sid) or {}
-            score, kind, why = spotify.recommend(self.liked, entry.get("currentSong"), entry.get("playlist"))
+            live, kind, why = spotify.recommend(self.liked, entry.get("currentSong"), entry.get("playlist"))
+            # o miejscu decyduje to, co stacja gra na co dzień (historia); bieżący utwór tylko rozstrzyga remisy
             h = self.hist.get(int(sid))
-            if h:  # historia stacji: jak często grała Twoje Polubione i Twoich wykonawców
+            fits = bool(h) and h[1] + h[2] >= collector.HISTORY_FIT
+            if h:
                 n, ps, pa = h
-                score += collector.history_bonus(ps, pa)
-                why = "\n".join(x for x in (why, f"Historia ({n} zapisanych utworów): {ps:.0%} z Twoich Polubionych, "
-                                                  f"{pa:.0%} od Twoich wykonawców") if x)
-                if kind in (None, "queue") and ps + pa >= collector.HISTORY_FIT:
-                    kind = "hist"
-            val = [round(score, 2), kind, why] if kind is not None else None
+                why = "\n".join(x for x in (f"Na co dzień ({n} zapisanych utworów): {ps:.0%} z Twoich Polubionych, "
+                                            f"{pa:.0%} od Twoich wykonawców", why) if x)
+            if kind in ("artist", "queue"):  # pojedynczy wykonawca teraz nie robi ze stacji „Twojej”
+                kind = "hist" if fits else (kind if not self.hist else None)
+            elif kind is None and fits:
+                kind = "hist"
+            score = collector.station_score(live, h)
+            val = [round(score, 3), kind, why] if kind is not None else None
             old = it.data(ROLE_MATCH)
             old = list(old) if old else None
             if val != old:

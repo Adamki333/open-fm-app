@@ -62,14 +62,15 @@ wszystkie stacje, z Twoimi Polubionymi:
 
 - zielona plakietka **♥ TERAZ** – stacja gra właśnie utwór z Twoich Polubionych (tytuł też jest zielony),
 - **♥ ZA CHWILĘ** – polubiony utwór jest w kolejce najbliższych 3 utworów,
-- **TWÓJ WYKONAWCA** – gra wykonawca, którego masz w Polubionych,
-- **CZĘSTO TWOJE** – teraz nic nie pasuje, ale z historii wynika, że stacja często gra Twoje Polubione
-  albo Twoich wykonawców (razem co najmniej 25% utworów).
+- **CZĘSTO TWOJE** – na co dzień stacja często gra Twoje Polubione albo Twoich wykonawców
+  (razem co najmniej 25% utworów z historii).
 
-Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” zostawia tylko pasujące stacje,
-od najlepszego dopasowania. Punkty: polubiony utwór teraz 3, Twój wykonawca teraz 1,5, każdy polubiony utwór
-w kolejce 1, każdy Twój wykonawca w kolejce 0,4, a z historii 3 × udział Polubionych + 2 × udział Twoich
-wykonawców. Historię okienko zapisuje samo, póki jest otwarte (`%APPDATA%\OpenFM\historia.sqlite`, ta sama baza
+Najechanie na stację pokazuje, co dokładnie pasuje. Przycisk „Dla Ciebie” zostawia stacje, które na co dzień
+grają Twoją muzykę, oraz te, które właśnie grają (albo zaraz zagrają) Twój polubiony utwór. O kolejności decyduje
+to, co stacja gra generalnie: 3 × udział Polubionych + 2 × udział Twoich wykonawców w jej historii. To, co leci
+akurat teraz, tylko rozstrzyga między stacjami o podobnej historii (5% punktów: polubiony utwór teraz 3, każdy
+w kolejce 1, Twój wykonawca teraz 1,5, w kolejce 0,4). Dopóki nie ma jeszcze historii, lista opiera się na tym,
+co leci teraz. Historię okienko zapisuje samo, póki jest otwarte (`%APPDATA%\OpenFM\historia.sqlite`, ta sama baza
 co `collector.py`); stacja wchodzi do niej po 30 zapisanych utworach, czyli po ok. 2 h działania.
 Historia obejmuje ostatnie 30 dni – starsze wpisy usuwają się same, więc baza nie rośnie bez końca
 (ok. 180 MB), a ranking pokazuje, co stacje grają teraz. Gdy jakaś stacja zaczyna grać Twój polubiony utwór, nagłówek na chwilę o tym
@@ -137,8 +138,8 @@ python collector.py --ranking      # ranking stacji wg % utworów z Polubionych 
 python collector.py --songs trap-pl   # najczęściej grane utwory stacji
 ```
 
-Polecane stacje dostają punkty za polubiony utwór albo wykonawcę grany teraz i w najbliższej kolejce,
-a gdy jest już zebrana historia – też za nią. Ranking z historii jest wiarygodny po kilku dniach zbierania
+Polecane stacje dostają punkty przede wszystkim za historię (co grają na co dzień), a polubiony utwór
+albo wykonawca grany teraz i w kolejce tylko rozstrzyga remisy. Ranking z historii jest wiarygodny po kilku dniach zbierania
 (stacje z mniej niż 30 utworami są pomijane, `--min` to zmienia). Baza: `%APPDATA%\OpenFM\historia.sqlite`,
 Polubione są zapamiętywane w `liked.json` obok i pobierane od nowa co 12 h (albo z `--refresh`).
 
