@@ -11,7 +11,8 @@ zewnętrzny odtwarzacz.
 
 ## Wymagania
 
-- Python 3.8+ (wersja konsolowa `openfm.py` – tylko biblioteka standardowa; okienko wymaga `PySide6`)
+- Python 3.8+ dla wersji konsolowej `openfm.py` (tylko biblioteka standardowa); okienko wymaga Pythona 3.10+
+  i pakietów z `requirements.txt`
 - jeden z odtwarzaczy dostępny w `PATH`: **mpv** (zalecany), `ffplay` (z FFmpeg) lub VLC
 
 ```bash
@@ -56,7 +57,19 @@ Stacje premium (wymagają konta w Open FM) są w okienku ukryte.
 - **domyślna stacja** – konkretna albo „Ostatnio grana stacja”; bez wyboru okienko bierze stację z `openfm.ini`,
 - **włączaj radio od razu po uruchomieniu** – wyłączone: domyślna stacja czeka w nagłówku na przycisk play,
 - **Spotify** – połączenie (logowanie w przeglądarce), zmiana Client ID i wylogowanie,
-- **wyjście dźwięku** i **equalizer** (niżej).
+- **wyjście dźwięku** i **equalizer** (niżej),
+- **aktualizacje** – numer zainstalowanej wersji i przycisk „Sprawdź aktualizacje”.
+
+**Aktualizacje** – kilka sekund po starcie, a potem co 6 h okienko sprawdza w tle, czy na GitHubie jest nowsze wydanie.
+Jeśli jest, obok „Ustawienia” pojawia się przycisk „Aktualizuj”. Nic nie instaluje się bez kliknięcia:
+
+- **Windows** (wersja z instalatora) – pobiera instalator, zamyka aplikację, instaluje i uruchamia nową wersję,
+- **macOS** – pobiera i otwiera właściwy obraz DMG; aplikację trzeba samemu przeciągnąć do Applications,
+- **ze źródeł** albo z samodzielnie zbudowanego exe – otwiera stronę wydania.
+
+Pobrany plik jest używany tylko wtedy, gdy zgadza się jego rozmiar i suma SHA-256 podane przez GitHuba.
+Gdy coś się nie uda, okienko podaje link do strony wydania. Ustawienia, ulubione i `openfm.ini` zostają. Wersja 1.7.0 i starsze nie mają aktualizacji – tam nową wersję trzeba
+raz zainstalować ręcznie.
 
 **Ulubione stacje** – zakładka po prawej stronie wiersza (kontur pojawia się po najechaniu) albo Ctrl+D
 na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze
@@ -169,14 +182,15 @@ Ustawienia systemowe → Prywatność i ochrona → „Otwórz mimo to”. Skró
 Budowanie ze źródeł:
 
 ```bash
-pip install -r requirements.txt pyinstaller
+pip install -r requirements.txt
 ./build_mac.sh            # -> dist/Open FM App.app i dist/Open-FM-App-macOS-<procesor>.dmg
 ```
 
 #### Wydanie nowej wersji
 
-Zmień `AppVersion` w `installer.iss` i treść `RELEASE_NOTES.md`, potem wypchnij tag `vX.Y.Z` –
-GitHub Actions zbuduje Windows i macOS i opublikuje pliki w Releases.
+Zmień `APP_VERSION` w `openfm.py`, `AppVersion` w `installer.iss` (ta sama wersja) i treść `RELEASE_NOTES.md`,
+potem wypchnij tag `vX.Y.Z` – GitHub Actions sprawdzi zgodność wersji, zbuduje Windows i macOS, przećwiczy
+aktualizację w Windows (`.github/test_update.py`) i opublikuje pliki w Releases. Zainstalowane aplikacje same zauważą nowe wydanie, więc nie zmieniaj nazw plików.
 
 #### Wersja skompilowana (exe)
 

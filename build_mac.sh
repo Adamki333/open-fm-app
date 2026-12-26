@@ -1,5 +1,5 @@
 #!/bin/bash
-# Buduje dist/Open-FM-App-macOS-<procesor>.dmg (wymaga: pip install PySide6 pyinstaller)
+# Buduje dist/Open-FM-App-macOS-<procesor>.dmg (wymaga: pip install -r requirements.txt)
 set -euo pipefail
 cd "$(dirname "$0")"
 

@@ -1,4 +1,11 @@
-Nowa nazwa: **Open FM App**. Pierwsza wersja na macOS. W górnym panelu pada i zbiera się śnieg.
+**Aktualizacje w aplikacji.** Gdy pojawi się nowa wersja, w oknie zobaczysz przycisk „Aktualizuj”. W Ustawieniach
+jest numer wersji i „Sprawdź aktualizacje”. Nic nie instaluje się bez kliknięcia.
+
+- Windows: aplikacja sama pobiera i instaluje nową wersję, a potem uruchamia się ponownie.
+- macOS: aplikacja pobiera i otwiera obraz DMG, a Ty przeciągasz ją do Applications.
+
+**Masz wersję 1.7.0 lub starszą?** Tę wersję trzeba jeszcze zainstalować ręcznie – pobierz plik z tabeli.
+Przycisk „Aktualizuj” zadziała od następnego wydania.
 
 | System | Plik |
 |---|---|

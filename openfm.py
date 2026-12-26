@@ -30,6 +30,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "Open FM App"
+APP_VERSION = "1.8.0"  # to samo co AppVersion w installer.iss (przy wydaniu sprawdza to GitHub Actions)
 API = "https://open.fm/api"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
 POLL_SECONDS = 3  # z gzipem to tyle danych, co dawniej co 10 s bez kompresji

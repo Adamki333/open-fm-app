@@ -1,7 +1,7 @@
 name: release
 
 # Tag v* buduje instalator Windows i obrazy DMG dla macOS, a potem publikuje je w Releases.
-# Ręczne uruchomienie (workflow_dispatch) tylko buduje – do sprawdzenia przed wydaniem.
+# Ręczne uruchomienie (workflow_dispatch) tylko buduje i testuje aktualizację – do sprawdzenia przed wydaniem.
 on:
   push:
     tags: ["v*"]
@@ -11,17 +11,45 @@ permissions:
   contents: read
 
 jobs:
+  # wersja w aplikacji, w instalatorze i w tagu musi być ta sama – według niej działają aktualizacje
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          app=$(sed -n 's/^APP_VERSION = "\([^"]*\)".*/\1/p' openfm.py | tr -d '\r')
+          setup=$(sed -n 's/^#define AppVersion "\([^"]*\)".*/\1/p' installer.iss | tr -d '\r')
+          echo "openfm.py: $app, installer.iss: $setup, $GITHUB_REF_TYPE: $GITHUB_REF_NAME"
+          if [ -z "$app" ] || [ "$app" != "$setup" ]; then
+            echo "::error::APP_VERSION w openfm.py ($app) i AppVersion w installer.iss ($setup) muszą być takie same"
+            exit 1
+          fi
+          if ! [[ "$app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Wersja $app musi mieć postać X.Y.Z"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME nie zgadza się z wersją $app"
+            exit 1
+          fi
+
   windows:
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pyinstaller
+      - run: pip install -r requirements.txt
+      - run: python -c "import openfm_gui, updater"
       - run: .\build.bat
         shell: cmd
-      - run: choco install innosetup --no-progress -y
+      # bez certyfikatów z certifi aktualizacje mogą nie działać na świeżym Windows
+      - run: if not exist dist\OpenFM\_internal\certifi\cacert.pem exit 1
+        shell: cmd
+      - run: choco install innosetup --version 6.7.1 --allow-downgrade --no-progress -y
       - run: .\build_installer.bat
         shell: cmd
       - uses: actions/upload-artifact@v4
@@ -30,7 +58,26 @@ jobs:
           path: dist/Open-FM-App-Windows-setup.exe
           if-no-files-found: error
 
+  # prawdziwa aktualizacja „w miejscu” zbudowanym instalatorem – bez niej nie ma wydania
+  test-aktualizacji:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: out
+      - run: python .github/test_update.py out/Open-FM-App-Windows-setup.exe
+        env:
+          PYTHONUTF8: "1"
+
   macos:
+    needs: version
     strategy:
       matrix:
         runner: [macos-15, macos-15-intel]
@@ -40,8 +87,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pyinstaller
+      - run: pip install -r requirements.txt
+      - run: python -c "import openfm_gui, updater"
       - run: ./build_mac.sh
+      - run: test -f "dist/Open FM App.app/Contents/Resources/certifi/cacert.pem"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.runner }}
@@ -50,7 +99,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [windows, macos, test-aktualizacji]
     runs-on: ubuntu-latest
     permissions:
       contents: write

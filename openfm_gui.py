@@ -11,7 +11,7 @@ i z tego samego openfm.ini – jeśli jest w nim domyślna stacja, zaczyna grać
 Equalizer (z presetami) i wybór urządzenia wyjściowego działają z odtwarzaczem mpv:
 zmiany są wysyłane do działającego mpv przez IPC, więc dźwięk nie przerywa się.
 Serce w nagłówku dodaje grany utwór do „Polubionych” na Spotify (spotify.py).
-Wymaga: pip install PySide6
+Wymaga: pip install -r requirements.txt
 """
 import ctypes
 import json
@@ -28,18 +28,19 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, QSettings, QSize,
-                            QSortFilterProxyModel, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QIcon, QKeySequence, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QStandardItem,
-                           QStandardItemModel)
+                            QSortFilterProxyModel, QStandardPaths, Qt, QTimer, QUrl, QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence,
+                           QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
+                           QStandardItem, QStandardItemModel)
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QDialogButtonBox, QFrame,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow,
-                               QPushButton, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import collector
 import openfm
 import spotify
+import updater
 
 BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))  # _MEIPASS = wersja z PyInstallera
 ICON = BASE / "openfm.ico"
@@ -70,6 +71,7 @@ ROLE_MATCH = Qt.UserRole + 5  # dopasowanie do Polubionych na Spotify: [punkty, 
 MATCH_PILLS = {"now": "♥  TERAZ", "soon": "♥  ZA CHWILĘ", "artist": "TWÓJ WYKONAWCA", "hist": "CZĘSTO TWOJE"}
 HISTORY_EVERY = 30  # s – co ile odczyt trafia do historii (kolejka obejmuje ok. 12 min, więc nic nie umyka)
 HISTORY_SCORE_EVERY = 600  # s – co ile przeliczany jest ranking z historii
+UPDATE_FIRST, UPDATE_EVERY = 10, 6 * 3600  # s – kiedy po starcie i co ile sprawdzana jest nowa wersja
 
 # ---------- equalizer ----------
 
@@ -254,6 +256,7 @@ class Bus(QObject):
     spotify = Signal(object)  # wynik operacji na Spotify (dict)
     sp_token = Signal(str)  # nowy token odświeżania Spotify – do zapisania w ustawieniach
     liked = Signal(object)  # Polubione ze Spotify: [[artyści], tytuł]
+    update = Signal(object)  # sprawdzanie i pobieranie nowej wersji aplikacji (dict)
     history = Signal(object)  # historia stacji pod Polubione: {id: (utworów, % Polubionych, % Twoich wykonawców)}
 
 
@@ -273,9 +276,16 @@ class Player:
             ev = self.stop_event = threading.Event()
         threading.Thread(target=self._run, args=(station, ev), daemon=True).start()
 
-    def stop(self):
+    def stop(self, wait=0):
+        """wait – ile sekund najwyżej czekać, aż odtwarzacz naprawdę się zakończy (przed instalacją nowej wersji)."""
         with self.lock:
+            proc = self.proc
             self._halt()
+        if wait and proc is not None:
+            try:
+                proc.wait(wait)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
     def _halt(self):
         self.stop_event.set()
@@ -2224,7 +2234,7 @@ class Switch(QAbstractButton):
 
 
 class SettingsWindow(QWidget):
-    """Ustawienia: domyślna stacja i autoodtwarzanie, Spotify, wyjście dźwięku, equalizer.
+    """Ustawienia: domyślna stacja i autoodtwarzanie, Spotify, wyjście dźwięku, equalizer, aktualizacje.
     Każda zmiana działa od razu – bez „Zapisz”."""
 
     def __init__(self, win):
@@ -2276,8 +2286,20 @@ class SettingsWindow(QWidget):
         lay.addWidget(card)
 
         lay.addWidget(win.eq)
+
+        # wersja i aktualizacje obok „Zamknij”, bez osobnej karty – okno musi się zmieścić na niskich ekranach
         row = QHBoxLayout()
-        row.addStretch()
+        row.setContentsMargins(24, 0, 0, 0)
+        row.setSpacing(10)
+        self.up_status = self._text("")
+        self.up_status.setWordWrap(True)
+        self.up_status.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        self.up_status.setMinimumHeight(self.up_status.fontMetrics().lineSpacing() * 3)  # dłuższy błąd nie ściska okna
+        row.addWidget(self.up_status, 1)
+        self.up_check = self._button("Sprawdź aktualizacje", lambda: win._check_updates(manual=True))
+        self.up_go = self._button("Aktualizuj", win._start_update)
+        row.addWidget(self.up_check)
+        row.addWidget(self.up_go)
         self.close_btn = self._button("Zamknij", self.close)
         row.addWidget(self.close_btn)
         lay.addLayout(row)
@@ -2354,8 +2376,26 @@ class SettingsWindow(QWidget):
         self.sp_client.setEnabled(has_id)
         self.sp_logout.setEnabled(logged)
 
+    def refresh_update(self):
+        """Wersja aplikacji i stan aktualizacji."""
+        w = self.win
+        text, color = w.upd_text, w.upd_color
+        if not text and w.upd:
+            text, color = f"Dostępna wersja {w.upd['version']}", SPOTIFY
+        if text:
+            text = f"<br><span style='color:{color}'>{text}</span>"
+        if w.upd_page:  # po błędzie: wyjście awaryjne, żeby dało się zaktualizować ręcznie
+            text += f" <a style='color:{TEXT}' href='{w.upd_page}'>Strona wydania</a>"
+        self.up_status.setText(f"Wersja {openfm.APP_VERSION}{text}")
+        self.up_check.setVisible(w.upd is None)
+        self.up_check.setEnabled(not w.upd_checking and not w.upd_loading)
+        self.up_go.setText("Aktualizuj" if not w.upd or w.upd["mode"] != "page" else "Strona wydania")
+        self.up_go.setVisible(w.upd is not None)
+        self.up_go.setEnabled(not w.upd_loading)
+
     def open(self):
         self.refresh()
+        self.refresh_update()
         if self.isVisible():
             self.raise_()
             self.activateWindow()
@@ -2370,6 +2410,23 @@ class SettingsWindow(QWidget):
         if not self._dark_done:
             self._dark_done = True
             dark_titlebar(self)
+
+
+def download_icon(color=ACCENT_HI):
+    """Strzałka w dół nad kreską – przycisk „Aktualizuj”."""
+    pm = QPixmap(48, 48)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), 4.5)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.drawLine(QPointF(24, 8), QPointF(24, 29))
+    p.drawPolyline([QPointF(15, 21), QPointF(24, 30), QPointF(33, 21)])
+    p.drawLine(QPointF(10, 40), QPointF(38, 40))
+    p.end()
+    return QIcon(pm)
 
 
 def search_icon():
@@ -2424,6 +2481,14 @@ class Window(QMainWindow):
         self.liked_path = Path(self.settings.fileName()).with_name("liked.json")  # wspólne z collector.py
         self.liked_loading = False
         self.last_liked_flash = 0.0
+        self.upd = None  # nowsze wydanie z updater.check() albo None
+        self.upd_path = None  # pobrany i sprawdzony plik – ponowne kliknięcie nie pobiera go drugi raz
+        self.upd_checking = self.upd_loading = False  # jedno sprawdzanie i jedno pobieranie naraz
+        self.upd_manual = False  # wynik sprawdzania ma być widoczny (automatyczne nie pokazuje błędów)
+        self.upd_text, self.upd_color = "", MUTED  # komunikat w Ustawieniach
+        self.upd_page = None  # po błędzie: adres strony wydania do ręcznej aktualizacji
+        self.upd_cancel = threading.Event()  # zamknięcie okna przerywa pobieranie i blokuje instalację
+        self.upd_thread = self.upd_box = None
         self.hist = {}  # id stacji (int) -> (utworów, % Polubionych, % Twoich wykonawców)
         self.history_dirty = False  # przelicz historię przy najbliższym odczycie (np. po wczytaniu Polubionych)
         self.row_ticker = Ticker(self, self._tick_row, fps=30)  # słupki przy granej stacji
@@ -2436,7 +2501,8 @@ class Window(QMainWindow):
         for sig, slot in ((self.bus.status, self.on_status), (self.bus.error, self.on_error),
                           (self.bus.stations, self.on_stations), (self.bus.playlists, self.on_playlists),
                           (self.bus.fatal, self.on_fatal), (self.bus.spotify, self.on_spotify),
-                          (self.bus.sp_token, self._sp_save_token), (self.bus.liked, self.on_liked), (self.bus.history, self.on_history)):
+                          (self.bus.sp_token, self._sp_save_token), (self.bus.liked, self.on_liked), (self.bus.history, self.on_history),
+                          (self.bus.update, self.on_update)):
             sig.connect(slot)
         self.flash_timer = QTimer(self, singleShot=True)  # chwilowy komunikat w miejscu statusu
         self.flash_timer.timeout.connect(self._unflash)
@@ -2451,7 +2517,11 @@ class Window(QMainWindow):
         self.liked_timer = QTimer(self, interval=spotify.LIKED_MAX_AGE * 1000)  # odświeżanie Polubionych
         self.liked_timer.timeout.connect(lambda: self._load_liked(force=True))
         self.liked_timer.start()
+        self.upd_timer = QTimer(self, interval=UPDATE_EVERY * 1000)
+        self.upd_timer.timeout.connect(self._check_updates)
         if autoload:
+            self.upd_timer.start()
+            QTimer.singleShot(UPDATE_FIRST * 1000, self._check_updates)
             threading.Thread(target=self._load, daemon=True).start()
 
     # --- budowa ---
@@ -2528,10 +2598,16 @@ class Window(QMainWindow):
                                 "(albo Twoich wykonawców) – od najlepszego dopasowania")
         self.you_btn.toggled.connect(self._for_you)
         bar.addWidget(self.you_btn)
+        self.upd_btn = QPushButton("  Aktualizuj", objectName="eqbtn")  # widoczny tylko, gdy jest nowsza wersja
+        self.upd_btn.setIcon(download_icon())
+        self.upd_btn.setCursor(Qt.PointingHandCursor)
+        self.upd_btn.clicked.connect(lambda: self._start_update())
+        self.upd_btn.hide()
+        bar.addWidget(self.upd_btn)
         self.set_btn = QPushButton("  Ustawienia", objectName="eqbtn")
         self.set_btn.setIcon(gear_icon())
         self.set_btn.setCursor(Qt.PointingHandCursor)
-        self.set_btn.setToolTip("Domyślna stacja, Spotify, głośnik i equalizer (" + MOD + ",)")
+        self.set_btn.setToolTip("Domyślna stacja, Spotify, głośnik, equalizer i aktualizacje (" + MOD + ",)")
         self.set_btn.clicked.connect(lambda: self.settings_win.open())
         bar.addWidget(self.set_btn)
         body.addLayout(bar)
@@ -3156,6 +3232,198 @@ class Window(QMainWindow):
             self._flash(res["msg"].upper(), error=res.get("error", False))
             self.heart.setToolTip(res["msg"])
 
+    # --- aktualizacje (updater.py) ---
+
+    def _check_updates(self, manual=False):
+        """Pyta GitHuba o najnowsze wydanie; manual=True – pokaż wynik i ewentualny błąd w Ustawieniach."""
+        if self.upd_loading or self.upd_cancel.is_set():
+            return
+        if manual:
+            self.upd_manual = True
+            self.upd_text, self.upd_color, self.upd_page = "Sprawdzam…", MUTED, None
+        if not self.upd_checking:
+            self.upd_checking = True
+
+            def job():
+                res = {"kind": "check"}
+                try:
+                    updater.cleanup()
+                    res["release"] = updater.check()
+                except updater.UpdateError as e:
+                    res["error"] = str(e)
+                except Exception:
+                    res["error"] = "Nie udało się sprawdzić aktualizacji."
+                self._emit_update(res)
+            threading.Thread(target=job, daemon=True).start()
+        self._show_update()
+
+    def _emit_update(self, res):
+        if self.upd_cancel.is_set():
+            return
+        try:
+            self.bus.update.emit(res)
+        except RuntimeError:
+            pass  # okno zostało właśnie zamknięte
+
+    def _start_update(self):
+        """Kliknięcie „Aktualizuj”: ponowne sprawdzenie wydania (znalezione mogło być kilka godzin temu), pobranie
+        i weryfikacja pliku, a potem instalator (Windows) albo DMG (macOS)."""
+        rel = self.upd
+        if rel is None or self.upd_loading or self.upd_cancel.is_set():
+            return
+        if rel["mode"] == "page":
+            QDesktopServices.openUrl(QUrl(rel["page"]))
+            return
+        self.upd_loading = True
+        self.upd_text, self.upd_color, self.upd_page = "Sprawdzam…", MUTED, None
+        ready = self.upd_path
+
+        def job():
+            res = {"kind": "ready"}
+            try:
+                fresh = updater.check()
+                self._emit_update({"kind": "fresh", "release": fresh})
+                if fresh is None:
+                    return
+                if fresh["mode"] == "page":
+                    raise updater.UpdateError("Nowe wydanie nie ma pliku dla tego systemu.")
+                res["mode"] = fresh["mode"]
+                path = ready
+                if path is None or not updater.verify(path, fresh["asset"]):
+                    path = updater.download(fresh["asset"], cancelled=self.upd_cancel.is_set,
+                                            progress=lambda pct: self._emit_update({"kind": "progress", "pct": pct}))
+                res["path"] = path
+                if fresh["mode"] == "dmg" and not self.upd_cancel.is_set():
+                    updater.open_dmg(path)
+            except updater.Cancelled:
+                return
+            except updater.UpdateError as e:
+                res["error"] = str(e)
+            except Exception:
+                res["error"] = "Aktualizacja się nie udała – spróbuj ponownie."
+            self._emit_update(res)
+        self.upd_thread = threading.Thread(target=job, daemon=True)
+        self.upd_thread.start()
+        self._show_update()
+
+    def on_update(self, res):
+        if self.upd_cancel.is_set():  # okno już zamknięte – niczego nie instaluj
+            return
+        if res["kind"] == "progress":
+            if self.upd_loading:
+                self.upd_text = f"Pobieram wersję {self.upd['version']}… {res['pct']}%"
+                self.upd_btn.setText(f"  Pobieram {res['pct']}%")
+                self.settings_win.refresh_update()
+            return
+        if res["kind"] == "fresh":  # wynik ponownego sprawdzenia po kliknięciu „Aktualizuj”
+            self.upd = res["release"]
+            if self.upd is None:  # wydanie wycofano
+                self.upd_loading, self.upd_path = False, None
+                self.upd_text, self.upd_color = "Masz najnowszą wersję.", MUTED
+                self._flash("MASZ NAJNOWSZĄ WERSJĘ", color=MUTED)
+            else:
+                self.upd_text = f"Pobieram wersję {self.upd['version']}…"
+        elif res["kind"] == "check":
+            manual, self.upd_manual = self.upd_manual, False
+            self.upd_checking = False
+            if self.upd_loading:  # w trakcie pobierania nie podmieniaj wydania
+                return
+            if "error" not in res:
+                if res["release"] != self.upd:
+                    self.upd_path = None
+                self.upd = res["release"]
+                self.upd_text = "" if self.upd else "Masz najnowszą wersję." if manual else self.upd_text
+                self.upd_color = MUTED
+                if self.upd or manual:
+                    self.upd_page = None
+            elif manual:
+                self.upd_text, self.upd_color = res["error"], ACCENT_HI
+                self.upd_page = self.upd["page"] if self.upd else updater.RELEASES
+        else:
+            self.upd_loading = False
+            self.upd_path = res.get("path")
+            self.upd_text = ""
+            if "error" in res:
+                self._update_failed(res["error"])
+            elif res["mode"] == "setup":
+                self._run_installer(res["path"])
+            else:
+                self._show_dmg_help()
+        self._show_update()
+
+    def _update_failed(self, msg):
+        """Błąd po kliknięciu „Aktualizuj” – razem z wyjściem awaryjnym: stroną wydania do ręcznej instalacji."""
+        page = self.upd_page = self.upd["page"] if self.upd else updater.RELEASES
+        self.upd_text, self.upd_color = msg, ACCENT_HI
+        self._flash(msg.upper(), error=True)
+        box = self._update_box("Aktualizacja się nie udała", f"{msg}\n\nMożesz też pobrać nową wersję ze strony wydania.")
+        page_btn = box.addButton("Strona wydania", QMessageBox.AcceptRole)
+        page_btn.setStyleSheet("min-width: 120px;")  # okno jest wąskie jak tekst i ucinałoby napis
+        page_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(page)))
+        box.setEscapeButton(box.addButton("Zamknij", QMessageBox.RejectRole))
+        box.setDefaultButton(page_btn)
+        box.open()
+
+    def _update_box(self, title, text):
+        """Okno z komunikatem o aktualizacji – najwyżej jedno naraz; nie blokuje programu."""
+        if self.upd_box is not None:
+            self.upd_box.close()
+            self.upd_box.deleteLater()
+        box = self.upd_box = QMessageBox(self)
+        box.setWindowTitle("Aktualizacja")
+        box.setText(title)
+        box.setInformativeText(text)
+        return box
+
+    def _show_update(self):
+        rel = self.upd
+        if not self.upd_loading:
+            page = rel is not None and rel["mode"] == "page"
+            self.upd_btn.setText("  Nowa wersja" if page else "  Aktualizuj")
+            if rel is not None:
+                self.upd_btn.setToolTip(f"Jest nowa wersja {rel['version']} – " + (
+                    "kliknij, żeby otworzyć stronę wydania" if page else
+                    "kliknij, żeby ją pobrać i otworzyć obraz DMG" if rel["mode"] == "dmg" else
+                    "kliknij, żeby ją pobrać i zainstalować.\nAplikacja sama się zamknie i uruchomi ponownie."))
+        else:
+            self.upd_btn.setText("  Pobieram…")
+        self.upd_btn.setEnabled(not self.upd_loading)
+        self.upd_btn.setVisible(rel is not None)
+        self.settings_win.refresh_update()
+
+    def _run_installer(self, path):
+        """Windows: zatrzymaj radio, uruchom instalator i zamknij aplikację – instalator czeka na jej koniec,
+        podmienia pliki i uruchamia nową wersję."""
+        playing = self.current if self.state != "idle" else None
+        self.player.stop(wait=3)
+        self.link.detach()
+        self.set_state("idle")
+        try:
+            updater.run_installer(path)
+        except Exception:
+            self._update_failed("Nie udało się uruchomić instalatora – spróbuj ponownie.")
+            if playing is not None:
+                self.play(playing)
+            return
+        self.settings.sync()
+        self.close()
+        QApplication.quit()  # także wtedy, gdy otwarte jest okno dialogowe
+
+    def _show_dmg_help(self):
+        """macOS: aplikacja nie podmienia się sama – pokaż, co zrobić z otwartym obrazem DMG."""
+        box = self._update_box(
+            f"Pobrano Open FM App {self.upd['version']}",
+            "1. Zamknij Open FM App.\n"
+            "2. W otwartym oknie przeciągnij Open FM App do Applications i wybierz „Zastąp”.\n"
+            "3. Uruchom aplikację z folderu Aplikacje.\n\n"
+            "Przy pierwszym uruchomieniu macOS może ją zablokować. Wejdź wtedy w Ustawienia systemowe → "
+            "Prywatność i ochrona i kliknij „Otwórz mimo to”.")
+        quit_btn = box.addButton("Zamknij Open FM App", QMessageBox.AcceptRole)
+        box.setEscapeButton(box.addButton("Później", QMessageBox.RejectRole))
+        box.setDefaultButton(quit_btn)
+        quit_btn.clicked.connect(self.close)
+        box.open()
+
     def _flash(self, text, error=False, ms=5000, color=None):
         self.flash_text = text
         self.status_lbl.setText(text)
@@ -3170,9 +3438,12 @@ class Window(QMainWindow):
         self.flash_text = None
 
     def closeEvent(self, e):
+        self.upd_cancel.set()
         self.settings_win.close()
         self.player.stop()
         self.link.detach()
+        if self.upd_thread is not None:
+            self.upd_thread.join(1)  # zwykle zdąży usunąć niepełny plik; resztę posprząta updater.cleanup()
         super().closeEvent(e)
 
 
