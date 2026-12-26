@@ -29,9 +29,25 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+APP_NAME = "Open FM App"
 API = "https://open.fm/api"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128 Safari/537.36"
 POLL_SECONDS = 3  # z gzipem to tyle danych, co dawniej co 10 s bez kompresji
+
+
+def _setup_macos():
+    """Aplikacja uruchomiona z Findera ma w PATH tylko katalogi systemowe, więc nie widzi mpv z Homebrew
+    ani odtwarzaczy z /Applications. Spakowana (.app) nie zna też certyfikatów – bez nich nie działa HTTPS."""
+    extra = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+             "/Applications/mpv.app/Contents/MacOS", "/Applications/VLC.app/Contents/MacOS"]
+    path = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(path + [d for d in extra if d not in path])
+    if getattr(sys, "frozen", False):
+        os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+
+
+if sys.platform == "darwin":
+    _setup_macos()
 
 
 def _config_path():
@@ -361,7 +377,7 @@ def main():
             sys.exit(f"Nie ma stacji '{arg}'. Sprawdź: python openfm.py --list")
         play(match)
     else:
-        print(f"Open FM – {len(stations)} stacji")
+        print(f"{APP_NAME} – {len(stations)} stacji")
         key = default_station() if arg is None else None
         if key:
             match = find_station(stations, key)

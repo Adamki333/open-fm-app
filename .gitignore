@@ -11,3 +11,5 @@ openfm.ini
 build/
 dist/
 *.spec
+*.icns
+*.iconset/

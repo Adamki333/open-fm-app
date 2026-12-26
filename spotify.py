@@ -33,9 +33,9 @@ SCOPES = "user-library-read user-library-modify"
 LOGIN_TIMEOUT = 180  # s na zalogowanie w przeglądarce
 DASHBOARD = "https://developer.spotify.com/dashboard"
 
-PAGE = """<!doctype html><meta charset="utf-8"><title>Open FM</title>
+PAGE = """<!doctype html><meta charset="utf-8"><title>Open FM App</title>
 <body style="background:#101013;color:#f3f3f5;font:16px 'Segoe UI',sans-serif;display:grid;place-items:center;height:90vh">
-<div style="text-align:center"><h2>{title}</h2><p style="color:#8d8d99">Możesz zamknąć tę kartę i wrócić do Open FM.</p></div>"""
+<div style="text-align:center"><h2>{title}</h2><p style="color:#8d8d99">Możesz zamknąć tę kartę i wrócić do Open FM App.</p></div>"""
 
 
 class SpotifyError(Exception):

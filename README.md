@@ -1,6 +1,11 @@
-# openfm-python
+# Open FM App
 
-Odtwarzacz internetowego radia [Open FM](https://open.fm) w terminalu: bez przeglądarki i bez reklam.
+**[Pobierz najnowszą wersję](https://github.com/Adamki333/open-fm-app/releases/latest)** – instalator Windows
+oraz DMG dla macOS (Apple Silicon i Intel). Potrzebny jest odtwarzacz [mpv](https://mpv.io).
+
+> Nieoficjalny klient, niezwiązany z serwisem Open FM ani jego właścicielem.
+
+Odtwarzacz internetowego radia [Open FM](https://open.fm) w okienku albo w terminalu: bez przeglądarki i bez reklam.
 Pokazuje listę stacji razem z tym, co aktualnie na nich leci, i odtwarza wybraną stację przez
 zewnętrzny odtwarzacz.
 
@@ -55,7 +60,8 @@ Stacje premium (wymagają konta w Open FM) są w okienku ukryte.
 
 **Ulubione stacje** – zakładka po prawej stronie wiersza (kontur pojawia się po najechaniu) albo Ctrl+D
 na zaznaczonej stacji. Zapisana stacja ma wypełnioną, czerwoną zakładkę. Ulubione są zawsze
-na górze listy, a przycisk „Ulubione” pokazuje tylko je. Zapisują się w `%APPDATA%\OpenFM\OpenFM.ini`.
+na górze listy, a przycisk „Ulubione” pokazuje tylko je. Zapisują się w `%APPDATA%\OpenFM\OpenFM.ini`
+(macOS: `~/.config/OpenFM/` – tam też historia i Polubione).
 
 **Dla Ciebie (Polubione na Spotify)** – po połączeniu ze Spotify (Ustawienia) okienko porównuje to, co grają
 wszystkie stacje, z Twoimi Polubionymi:
@@ -84,8 +90,13 @@ wokół logo krąży łuk. Przycisk play płynnie zmienia się w stop, zmiany ty
 a za długie tytuły powoli się przewijają. Przy granej stacji na liście podskakują trzy słupki, lista wjeżdża
 kaskadą po wczytaniu, suwaki equalizera dojeżdżają do wybranego presetu, a przełączniki w ustawieniach przesuwają się płynnie.
 Wiersze listy płynnie się podświetlają i lekko wciskają, kliknięcie puszcza od kursora czerwoną falę,
-przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, znikające odpływają w lewo i gasną, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują. Animacje ciągłe
-chodzą tylko podczas grania, więc zatrzymane radio nie obciąża procesora.
+przy zapisaniu zakładka wypełnia się od dołu i podskakuje z rozchodzącym się pierścieniem, a wiersz przeniesiony na górę krótko rozbłyska. Każda zmiana listy jest animowana: przy sortowaniu, filtrach i wyszukiwaniu wiersze przejeżdżają na nowe miejsca, nowe wjeżdżają, znikające odpływają w lewo i gasną, nowy utwór na stacji wsuwa się od dołu, a plakietki „♥ TERAZ” wskakują.
+W tle górnego panelu stale pada delikatny śnieg, także gdy radio nie gra, i przez kilka minut zbiera się w niewysoką zaspę
+przy dolnej krawędzi; zatrzymuje się, gdy okna nie widać. Płatki odsuwają się od kursora, a przejechanie nim po
+zaspie rozgarnia śnieg i wzbija kilka płatków; dołek z czasem się wyrównuje i zasypuje.
+Można też ulepić śnieżkę: przeciągnij z wciśniętym przyciskiem myszy po zaspie, a kulka będzie rosła. Potem
+chwyć ją i rzuć – o ścianę, logo albo przycisk się rozbije, a delikatnie odłożona zostanie cała (do 3 naraz).
+Pozostałe animacje ciągłe chodzą tylko podczas grania, więc zatrzymane radio prawie nie obciąża procesora.
 
 #### Equalizer i wyjście dźwięku (wymaga mpv)
 
@@ -149,6 +160,24 @@ Zbieranie w tle bez okna konsoli – zadanie w Harmonogramie co minutę:
 schtasks /Create /TN "OpenFM historia" /SC MINUTE /MO 1 /TR "pythonw C:\ścieżka\do\collector.py --once"
 ```
 
+#### macOS
+
+Z gotowego DMG: przeciągnij **Open FM App** do Applications i zainstaluj odtwarzacz (`brew install mpv`).
+Aplikacja nie jest podpisana certyfikatem Apple, więc przy pierwszym uruchomieniu system ją zablokuje:
+Ustawienia systemowe → Prywatność i ochrona → „Otwórz mimo to”. Skróty z `Ctrl` to na macOS `⌘`.
+
+Budowanie ze źródeł:
+
+```bash
+pip install -r requirements.txt pyinstaller
+./build_mac.sh            # -> dist/Open FM App.app i dist/Open-FM-App-macOS-<procesor>.dmg
+```
+
+#### Wydanie nowej wersji
+
+Zmień `AppVersion` w `installer.iss` i treść `RELEASE_NOTES.md`, potem wypchnij tag `vX.Y.Z` –
+GitHub Actions zbuduje Windows i macOS i opublikuje pliki w Releases.
+
 #### Wersja skompilowana (exe)
 
 ```bash
@@ -162,7 +191,7 @@ Instalator bez uprawnień administratora (instaluje do `%LOCALAPPDATA%\Programs\
 na pulpicie, `openfm.ini` nie jest nadpisywany przy aktualizacji) – gotowy plik jest w zakładce Releases:
 
 ```bash
-build_installer.bat       # Inno Setup 6 (winget install JRSoftware.InnoSetup) -> dist\OpenFM-setup.exe
+build_installer.bat       # Inno Setup 6 (winget install JRSoftware.InnoSetup) -> dist\Open-FM-App-Windows-setup.exe
 ```
 
 ### Autostart (Windows)

@@ -1,5 +1,5 @@
 @echo off
-rem Buduje dist\OpenFM-setup.exe (wymaga: Inno Setup 6 oraz zbudowanego dist\OpenFM – patrz build.bat)
+rem Buduje dist\Open-FM-App-Windows-setup.exe (wymaga: Inno Setup 6 oraz zbudowanego dist\OpenFM – patrz build.bat)
 cd /d "%~dp0"
 set ISCC=
 if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"

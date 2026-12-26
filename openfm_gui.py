@@ -1,6 +1,6 @@
 #!/usr/bin/env pythonw
 """
-Open FM – okienko (PySide6) zamiast terminala.
+Open FM App – okienko (PySide6) zamiast terminala.
 
 Użycie:
     pythonw openfm_gui.py      # bez okna konsoli (python openfm_gui.py też działa)
@@ -22,13 +22,14 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QPropertyAnimation, QRectF, QSettings, QSize,
+from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, QSettings, QSize,
                             QSortFilterProxyModel, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QKeySequence, QLinearGradient, QPainter,
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QIcon, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QStandardItem,
                            QStandardItemModel)
 from PySide6.QtNetwork import QLocalSocket
@@ -50,7 +51,9 @@ ACCENT, ACCENT_HI = "#ef0025", "#ff2a4a"
 DOT_IDLE, DOT_PULSE = "#6b6b6b", "#d8d8d8"
 SPOTIFY = "#1ed760"
 FAV = ACCENT_HI  # ikonka zapisanej (ulubionej) stacji
-FONT = "Segoe UI"
+MAC = sys.platform == "darwin"
+FONT = "Helvetica Neue" if MAC else "Segoe UI"
+MOD = "⌘" if MAC else "Ctrl+"  # Qt sam zamienia Ctrl na ⌘ w skrótach – to tylko do podpowiedzi
 
 STATUS = {
     "idle": ("WYBIERZ STACJĘ", MUTED),
@@ -109,7 +112,8 @@ if sys.platform == "win32":
     PIPE_NAME = f"openfm-{os.getpid()}"
     PIPE_PATH = "\\\\.\\pipe\\" + PIPE_NAME
 else:
-    PIPE_NAME = PIPE_PATH = f"/tmp/openfm-{os.getpid()}.sock"
+    # katalog tymczasowy użytkownika (na macOS prywatny) – przez IPC można sterować mpv
+    PIPE_NAME = PIPE_PATH = os.path.join(tempfile.gettempdir(), f"openfm-{os.getpid()}.sock")
 
 
 def list_devices():
@@ -295,7 +299,7 @@ class Player:
                                         console=False)
             except SystemExit:
                 if not ev.is_set():
-                    self.bus.error.emit("Nie znaleziono odtwarzacza – zainstaluj mpv, ffplay lub VLC.")
+                    self.bus.error.emit("Nie znaleziono odtwarzacza – zainstaluj mpv" + (" (brew install mpv)." if MAC else ", ffplay lub VLC."))
                 return
             except Exception:
                 self._status(ev, "reconnecting")
@@ -459,10 +463,32 @@ class Logo(QWidget):
             p.drawArc(QRectF(c.x() - rad, c.y() - rad, 2 * rad, 2 * rad), int(start * 16), int(span * 16))
 
 
+class Snowball:
+    """Śnieżka w nagłówku. state: roll – toczona po zaspie, held – w ręce, fly – leci, rest – leży na śniegu."""
+    __slots__ = ("x", "y", "vx", "vy", "r", "turn", "state", "age")
+
+    def __init__(self, x, y):
+        self.x, self.y, self.vx, self.vy = x, y, 0.0, 0.0  # px, px/s
+        self.r, self.turn = 2.0, 0.0  # promień; obrót (rad)
+        self.state, self.age = "roll", 0.0  # age – s lotu
+
+
 class Head(QFrame):
     """Nagłówek: podczas grania za logo świeci czerwona poświata, a pod tekstem tańczy widmo
-    (dekoracyjne – kształtują je ustawienia equalizera)."""
+    (dekoracyjne – kształtują je ustawienia equalizera). W tle zawsze pada delikatny śnieg
+    i powoli zbiera się w niewysoką zaspę przy dolnej krawędzi. Kursor odsuwa płatki i rozgarnia zaspę.
+    Z wciśniętym przyciskiem: przeciągnięcie po zaspie toczy śnieżkę, a leżącą śnieżkę można chwycić i rzucić."""
     BARS = 56
+    FLAKES, FLAKE_EVERY = 160, 14  # najwięcej płatków; jeden płatek na tyle px szerokości
+    SNOW_FPS, BALL_FPS = 25, 60  # spokojny śnieg; śnieżka w ręce i w locie
+    FLAKE_R = 2.4  # px – promień największego płatka
+    DRIFT, DRIFT_MAX = 96, 17.0  # punkty powierzchni zaspy; px – najwyższe miejsce, do którego sama narasta
+    DRIFT_TOP = 18.0  # px – wyżej śnieg się nie spiętrzy, nawet zgarnięty kursorem
+    DRIFT_ADD = 4.4  # px² śniegu z jednego płatka – pełna zaspa po kilku minutach
+    PUSH_R, PUSH = 42.0, 26.0  # px – zasięg kursora i największe odsunięcie płatka
+    PUFFS, SHARDS = 24, 70  # najwięcej płatków w powietrzu: wzbitych z zaspy; razem z odpryskami śnieżek
+    BALLS, BALL_MIN, BALL_R = 3, 5.0, 16.0  # ile śnieżek naraz; px – najmniejsza, która się trzyma, i największa
+    GRAVITY, THROW, BREAK = 900.0, 1800.0, 330.0  # px/s²; px/s – najszybszy rzut i uderzenie, które rozbija
 
     def __init__(self):
         super().__init__(objectName="head")
@@ -475,6 +501,501 @@ class Head(QFrame):
                       for _ in range(self.BARS)]
         self.h = [0.0] * self.BARS
         self.t0 = time.monotonic()
+        self.rnd = rnd
+        self.flakes = []  # [x, y, promień, px/s, kołysanie px, rad/s, faza, kolor, odsunięcie x, y];
+        # x i y jako część panelu (0…1), odsunięcie od kursora w px
+        for _ in range(self.FLAKES):
+            d = rnd.random() ** 1.8  # bliskość: 0 – daleki (mały, blady, wolny), 1 – bliski; dalekich jest więcej
+            self.flakes.append([rnd.random(), rnd.random(), .7 + (self.FLAKE_R - .7) * d, rnd.uniform(9, 13) + 20 * d,
+                                rnd.uniform(2, 5) + 5 * d, rnd.uniform(.5, 1.2), rnd.uniform(0, 2 * math.pi),
+                                alpha("#e6ecff", .11 + .21 * d), 0.0, 0.0])
+        a, b = rnd.uniform(0, 6), rnd.uniform(0, 6)  # pełna zaspa też jest nierówna: 9…17 px
+        self.drift_cap = [self.DRIFT_MAX - 4 + 2.4 * math.sin(i * .13 + a) + 1.6 * math.sin(i * .31 + b)
+                          for i in range(self.DRIFT)]
+        self.drift = [0.0] * self.DRIFT  # px; punkty rozłożone równo na szerokości panelu
+        self.drift_pm, self.drift_key = None, None  # gotowy obrazek i rozmiar panelu, dla którego powstał
+        self.drift_dirty, self.drift_built = False, 0.0
+        self.settle = 0.0  # s – jak długo rozgarnięta zaspa będzie się jeszcze wyrównywać
+        self.puffs = []  # wzbite płatki: [x, y, vx, vy, promień, px² śniegu]
+        self.balls = []
+        self.hand = None  # śnieżka toczona albo trzymana
+        self.trace = []  # ostatnie położenia ręki (czas, x, y) – z nich wynika prędkość rzutu
+        self.burst = False  # czy lecą odpryski rozbitej śnieżki
+        self.grip = None  # ustawiony kształt kursora
+        self.puff_color = alpha("#e6ecff", .5)
+        self.mouse = None  # poprzednie położenie kursora (None – nie ma z czego liczyć ruchu)
+        self.pushed = False  # czy któryś płatek jest jeszcze odsunięty
+        self.snow_t = 0.0  # czas śniegu – stoi, gdy okna nie widać
+        self.snow_last = time.monotonic()
+        self.snow = Ticker(self, self._snow_tick, fps=self.SNOW_FPS)
+
+    # --- śnieg ---
+
+    def _snow_check(self):
+        """Śnieg pada tylko, gdy okno widać (nie jest ukryte, zminimalizowane ani całkiem zasłonięte)."""
+        win = self.window()
+        handle = win.windowHandle()
+        on = self.isVisible() and not win.isMinimized() and handle is not None and handle.isExposed()
+        if on and not self.snow.timer.isActive():
+            self.mouse = None
+            self.snow_last = time.monotonic()  # przerwa się nie liczy – płatki ruszają z miejsca, w którym stanęły
+        if not on:
+            self._let_go(False)
+        self.snow.run(on)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        for w in (self.window(), self.window().windowHandle()):  # Expose przychodzi do QWindow, nie do widżetu
+            if w is not None:
+                w.installEventFilter(self)
+        self._snow_check()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._let_go(False)
+        self.snow.run(False)
+
+    def eventFilter(self, obj, e):
+        if e.type() in (QEvent.Expose, QEvent.WindowStateChange):
+            self._snow_check()
+        return False
+
+    def _snow_tick(self):
+        now = time.monotonic()
+        dt = min(.1, now - self.snow_last)  # po uśpieniu komputera bez skoku
+        self.snow_last = now
+        self.snow_t += dt
+        k = dt / (self.height() + 2 * self.FLAKE_R)
+        seen = self._flakes_seen()
+        trail = self._trail()
+        trail_ok = self.mouse is not None  # okno jest aktywne
+        if trail or self.pushed:
+            self._push(trail, dt, seen)
+        if self.hand and not (trail_ok and QApplication.mouseButtons() & Qt.LeftButton):
+            self._let_go(False)  # okno straciło fokus albo puszczenie przycisku przepadło
+        if trail and not self.hand and not self._ball_at(*trail[2:]):
+            self._dig(*trail)
+        if self.balls:
+            self._move_balls(dt)
+        if self.puffs:
+            self._fly(dt)
+        else:
+            self.burst = False
+        self._set_grip()
+        self._set_pace()
+        if self.settle > 0:
+            self._level(dt)
+        for i, f in enumerate(self.flakes):
+            f[1] += f[3] * k
+            if f[1] >= 1:  # spadł – dokłada się do zaspy i wraca nad panel w innym miejscu
+                if i < seen:
+                    self._land(f)
+                f[1] -= 1
+                f[8] = f[9] = 0.0
+                f[0] = self.rnd.random()
+        if not self.ticker.timer.isActive():  # podczas grania panel i tak odświeża _tick
+            self.update()
+
+    def _flakes_seen(self):
+        return max(1, self.width() // self.FLAKE_EVERY)
+
+    def _land(self, f):
+        """Płatek dokłada się do zaspy tam, gdzie spadł (większy – więcej)."""
+        self._deposit(f[0] * self.width() + f[4] * math.sin(self.snow_t * f[5] + f[6]) + f[8], self.DRIFT_ADD * f[2])
+
+    def _deposit(self, x, amount):
+        """Dokłada amount px² śniegu w miejscu x; im bliżej pełnej zaspy, tym wolniej."""
+        w, last = max(1, self.width()), self.DRIFT - 1
+        c = round(x / w * last)
+        add = amount * last / w
+        for i, part in ((c - 2, .1), (c - 1, .24), (c, .32), (c + 1, .24), (c + 2, .1)):
+            if 0 <= i <= last and self.drift[i] < self.drift_cap[i]:
+                cap = self.drift_cap[i]
+                self.drift[i] = min(cap, self.drift[i] + add * part * (1.15 - (self.drift[i] / cap) ** 2))
+                self.drift_dirty = True
+
+    # kursor: położenie jest odczytywane raz na klatkę śniegu, a nie ze zdarzeń myszy – działa więc tak samo
+    # nad przyciskami i napisami, a one dostają swoje kliknięcia i podpowiedzi bez zmian
+
+    def _trail(self):
+        """Odcinek (x0, y0, x1, y1), który kursor przebył od poprzedniej klatki, przycięty do panelu, albo None."""
+        if not self.isActiveWindow():
+            self.mouse = None
+            return None
+        pos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        x1, y1 = pos.x(), pos.y()
+        x0, y0 = self.mouse or (x1, y1)
+        self.mouse = (x1, y1)
+        a, b, dx, dy = 0.0, 1.0, x1 - x0, y1 - y0
+        for d, q in ((-dx, x0), (dx, self.width() - x0), (-dy, y0), (dy, self.height() - y0)):
+            if d == 0:
+                if q < 0:
+                    return None
+            elif d < 0:
+                a = max(a, q / d)
+            else:
+                b = min(b, q / d)
+        return (x0 + a * dx, y0 + a * dy, x0 + b * dx, y0 + b * dy) if a <= b else None
+
+    def _push(self, trail, dt, seen):
+        """Płatki przy drodze kursora płynnie się odsuwają, a gdy odjedzie – wracają na swój tor."""
+        w, h, t = self.width(), self.height() + 2 * self.FLAKE_R, self.snow_t
+        away, back = 1 - math.exp(-dt * 9), 1 - math.exp(-dt * 2.5)
+        self.pushed = False
+        if trail:
+            x0, y0, x1, y1 = trail
+            dx, dy = x1 - x0, y1 - y0
+            len2 = dx * dx + dy * dy
+        for f in self.flakes[:seen]:
+            tx = ty = 0.0
+            if trail:
+                x = f[0] * w + f[4] * math.sin(t * f[5] + f[6])
+                y = f[1] * h - self.FLAKE_R
+                s = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / len2)) if len2 else 0.0
+                ex, ey = x - x0 - s * dx, y - y0 - s * dy
+                dist = math.hypot(ex, ey)
+                if dist < self.PUSH_R:
+                    force = self.PUSH * (1 - dist / self.PUSH_R) / max(dist, 4.0)  # bez szarpnięć tuż przy kursorze
+                    tx, ty = ex * force, ey * force
+            if tx or ty or f[8] or f[9]:
+                k = away if tx or ty else back
+                f[8] += (tx - f[8]) * k
+                f[9] += (ty - f[9]) * k
+                if not (tx or ty) and abs(f[8]) + abs(f[9]) < .05:
+                    f[8] = f[9] = 0.0
+                else:
+                    self.pushed = True
+
+    def _dig(self, x0, y0, x1, y1):
+        """Kursor żłobi w zaspie rowek wzdłuż całej swojej drogi; część śniegu trafia na boki, część się wzbija."""
+        k, h, last = self._drift_scale(), self.height(), self.DRIFT - 1
+        if abs(x1 - x0) + abs(y1 - y0) < 1 or max(y0, y1) < h - self.DRIFT_TOP * k - 6 or k <= 0:
+            return
+        step = self.width() / last
+        r = max(16.0, 1.6 * step)
+        lo, hi = min(x0, x1), max(x0, x1)
+        first, end = max(0, math.ceil((lo - r) / step)), min(last, int((hi + r) / step))
+        gone = 0.0
+        for i in range(first, end + 1):
+            x = i * step
+            c = max(lo, min(hi, x))
+            y = y0 + (y1 - y0) * (c - x0) / (x1 - x0) if x1 != x0 else max(y0, y1)
+            floor = max(1.5, (h - y) / k - 5) + 14 * ((x - c) / r) ** 2
+            if self.drift[i] > floor:
+                cut = (self.drift[i] - floor) * .6
+                self.drift[i] -= cut
+                gone += cut
+        if gone < .05:
+            return
+        ahead = .5 + .3 * max(-1.0, min(1.0, (x1 - x0) / 8))  # więcej śniegu ląduje po stronie, w którą jedzie kursor
+        for start, way, part in ((end + 1, 1, ahead), (first - 1, -1, 1 - ahead)):
+            for j, share in enumerate((.35, .3, .2, .15)):
+                i = start + way * j
+                if 0 <= i <= last and self.drift[i] < self.DRIFT_TOP:
+                    self.drift[i] = min(self.DRIFT_TOP, self.drift[i] + gone * .7 * part * share)
+        rnd = self.rnd
+        for _ in range(min(self.PUFFS - len(self.puffs), 3, math.ceil(gone / 3))):
+            x = rnd.uniform(lo, hi)
+            i = max(0, min(last, round(x / step)))
+            self.puffs.append([x, h - self.drift[i] * k - 1, rnd.uniform(-22, 22) + max(-40.0, min(40.0, x1 - x0)),
+                               rnd.uniform(-85, -40), rnd.uniform(.8, 1.7), self.DRIFT_ADD])
+        self.settle = 30.0
+        self.drift_dirty, self.drift_built = True, 0.0  # dołek ma być widać od razu
+
+    def _fly(self, dt):
+        """Wzbite płatki lecą łukiem i wracają do zaspy."""
+        k, h, last, w = self._drift_scale(), self.height(), self.DRIFT - 1, max(1, self.width())
+        fly = []
+        for q in self.puffs:
+            q[3] += 150 * dt
+            q[0] += q[2] * dt
+            q[1] += q[3] * dt
+            if not 0 <= q[0] <= w:  # odprysk odbija się od boku panelu
+                q[0], q[2] = max(0.0, min(float(w), q[0])), -.3 * q[2]
+            i = max(0, min(last, round(q[0] / w * last)))
+            if q[3] > 0 and q[1] >= h - self.drift[i] * k:
+                self._deposit(q[0], q[5])
+            else:
+                fly.append(q)
+        self.puffs = fly
+
+    # śnieżka: Head dostaje tylko te naciśnięcia, których nie przyjęły przyciski (napisy i logo je przepuszczają)
+
+    def _surface(self, x):
+        """Wysokość (y) powierzchni śniegu w miejscu x."""
+        last = self.DRIFT - 1
+        i = max(0, min(last, round(x / max(1, self.width()) * last)))
+        return self.height() - self.drift[i] * self._drift_scale()
+
+    def _ball_at(self, x, y):
+        near = [(math.hypot(b.x - x, b.y - y), i) for i, b in enumerate(self.balls) if b is not self.hand]
+        d, i = min(near, default=(0, None))
+        return self.balls[i] if i is not None and d <= self.balls[i].r + 5 else None
+
+    def _on_button(self, x, y):
+        """Czy w tym miejscu jest przycisk – także wyłączony, bo taki przepuszcza naciśnięcia do panelu."""
+        return isinstance(self.childAt(round(x), round(y)), QAbstractButton)
+
+    def mousePressEvent(self, e):
+        x, y = e.position().x(), e.position().y()
+        if e.button() != Qt.LeftButton or self.hand or self._on_button(x, y):
+            e.ignore()
+            return
+        ball = self._ball_at(x, y)
+        if ball:
+            ball.state = "held"
+        elif y >= min(self._surface(x) - 4, self.height() - 10):
+            ball = Snowball(x, y)
+            self.balls.append(ball)
+        else:
+            e.ignore()
+            return
+        self.hand = ball
+        self.trace = [(time.monotonic(), x, y)]
+        self._set_grip()
+        self._set_pace()
+
+    def mouseMoveEvent(self, e):
+        if not self.hand:
+            e.ignore()
+            return
+        self.trace = self.trace[-15:] + [(time.monotonic(), e.position().x(), e.position().y())]
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or not self.hand:
+            e.ignore()
+            return
+        self.mouseMoveEvent(e)
+        self._let_go(True)
+
+    def _let_go(self, throw):
+        """Koniec trzymania: rzut z prędkością ręki z ostatniej 0,1 s albo (throw=False) zwykłe upuszczenie."""
+        b, self.hand = self.hand, None
+        if b is None:
+            return
+        if b.state == "roll":
+            if b.r < self.BALL_MIN:
+                self._smash(b, 0, 0)  # za mało śniegu – rozsypuje się
+            else:
+                b.state = "rest"
+        else:
+            b.state, b.age, b.vx, b.vy = "fly", 0.0, 0.0, 0.0
+            now = time.monotonic()
+            last = [s for s in self.trace if now - s[0] < .1]
+            if throw and len(last) > 1:
+                (t0, x0, y0), (t1, x1, y1) = last[0], last[-1]
+                b.vx, b.vy = (x1 - x0) / max(.016, t1 - t0), (y1 - y0) / max(.016, t1 - t0)
+                k = min(1.0, self.THROW / max(1.0, math.hypot(b.vx, b.vy)))
+                b.vx, b.vy = b.vx * k, b.vy * k
+        self.trace = []
+        self._set_grip()
+
+    def _set_grip(self):
+        """Rączka nad śnieżką, zaciśnięta – gdy jest w ręce."""
+        shape = None
+        if self.hand:
+            shape = Qt.ClosedHandCursor
+        elif self.balls and self.mouse and self._ball_at(*self.mouse) and not self._on_button(*self.mouse):
+            shape = Qt.OpenHandCursor
+        if shape != self.grip:
+            self.grip = shape
+            self.unsetCursor() if shape is None else self.setCursor(shape)
+
+    def _set_pace(self):
+        """Więcej klatek tylko wtedy, gdy śnieżka jest w ręce, leci albo właśnie się rozbiła."""
+        fast = self.burst or any(b.state != "rest" for b in self.balls)
+        ms = round(1000 / (self.BALL_FPS if fast else self.SNOW_FPS))
+        if self.snow.timer.interval() != ms:
+            self.snow.timer.setInterval(ms)
+
+    def _obstacles(self):
+        """Tarcza logo i przyciski jako koła (x, y, promień) – śnieżka ich nie przenika."""
+        out = []
+        if self.logo is not None:
+            c = self.logo.geometry().center()
+            out.append((c.x(), c.y(), self.logo.DISC))
+        for b in self.findChildren(QAbstractButton, options=Qt.FindDirectChildrenOnly):
+            g = b.geometry()
+            out.append((g.center().x(), g.center().y(), min(g.width(), g.height()) / 2))
+        return out
+
+    def _move_balls(self, dt):
+        w, h = self.width(), self.height()
+        for b in list(self.balls):
+            if b not in self.balls:  # rozsypała się przed chwilą, robiąc miejsce nowej
+                continue
+            if b.state == "roll":
+                self._roll(b)
+            if b.state == "held":
+                _, x, y = self.trace[-1]
+                for ox, oy, r in self._obstacles():  # zsuwa się po logo i przyciskach, zamiast chować się za nimi
+                    d = math.hypot(x - ox, y - oy)
+                    if d < r + b.r:
+                        nx, ny = ((x - ox) / d, (y - oy) / d) if d > .5 else (0.0, -1.0)
+                        x, y = ox + nx * (r + b.r), oy + ny * (r + b.r)
+                x = max(b.r, min(w - b.r, x))
+                b.x, b.y = x, max(b.r, min(self._surface(x) - .8 * b.r, y))
+            elif b.state == "fly":
+                self._throw_step(b, dt)
+            else:  # leży: trzyma się powierzchni, także po zmianie rozmiaru okna
+                b.x = max(b.r, min(w - b.r, b.x))
+                b.y = self._surface(b.x) - .8 * b.r
+
+    def _roll(self, b):
+        """Toczenie: kulka zabiera część śniegu z drogi, którą przebyła, i od niego rośnie."""
+        _, x, y = self.trace[-1]
+        x = max(b.r, min(self.width() - b.r, x))
+        moved = abs(x - b.x)
+        if moved > .5:
+            last = self.DRIFT - 1
+            step, k = max(1, self.width()) / last, self._drift_scale()
+            lo, hi = min(x, b.x) - .7 * b.r, max(x, b.x) + .7 * b.r
+            part = .4 * min(1.0, moved / (1.4 * b.r + step))
+            room = math.pi * (self.BALL_R ** 2 - b.r ** 2)  # px² śniegu, które jeszcze się zmieszczą
+            snow = 0.0
+            for i in range(max(0, math.ceil(lo / step)), min(last, int(hi / step)) + 1):
+                cut = min(max(0.0, self.drift[i] - 1) * part, (room - snow) / (step * max(k, .01)))
+                if cut > 0:
+                    self.drift[i] -= cut
+                    snow += cut * step * k
+            if snow > 0:
+                b.r = min(self.BALL_R, math.sqrt(b.r ** 2 + snow / math.pi))
+                if b.r >= self.BALL_MIN and len(self.balls) > self.BALLS:
+                    self._smash(self.balls[0], 0, 0)  # miejsce na nową robi najstarsza
+                self.settle = 30.0
+                self.drift_dirty, self.drift_built = True, 0.0
+            b.turn += (x - b.x) / b.r
+            b.x = x
+        b.y = self._surface(b.x) - .8 * b.r
+        if b.r >= self.BALL_MIN and y < b.y - b.r - 24:  # ręka poszła w górę – podnosi kulkę
+            b.state = "held"
+
+    def _throw_step(self, b, dt):
+        """Lot małymi krokami (najwyżej 0,4 promienia), żeby nawet szybki rzut nie przeskoczył ściany."""
+        w, h = self.width(), self.height()
+        b.age += dt
+        if b.age > 4:  # zaklinowała się między przyciskiem a ścianą
+            self._smash(b, 0, 0)
+            return
+        n = math.ceil(max((math.hypot(b.vx, b.vy) + self.GRAVITY * dt) * dt / (.4 * b.r), 1))
+        walls, s = self._obstacles(), dt / n
+        for _ in range(n):
+            b.vy += self.GRAVITY * s
+            b.x += b.vx * s
+            b.y += b.vy * s
+            b.turn += b.vx * s / b.r
+            hits = [(1, 0, b.r - b.x), (-1, 0, b.x + b.r - w), (0, 1, b.r - b.y)]  # normalna i głębokość
+            for ox, oy, r in walls:
+                d = math.hypot(b.x - ox, b.y - oy)
+                nx, ny = ((b.x - ox) / d, (b.y - oy) / d) if d > .5 else (0.0, -1.0)
+                hits.append((nx or .05, ny, r + b.r - d))  # .05: nie zostanie w równowadze na czubku
+            for nx, ny, deep in hits:
+                if deep <= 0:
+                    continue
+                b.x += nx * deep
+                b.y += ny * deep
+                speed = -(b.vx * nx + b.vy * ny)
+                if speed > self.BREAK:
+                    self._smash(b, nx, ny)
+                    return
+                if speed > 0:  # lekkie uderzenie – odbija się
+                    b.vx += 1.25 * speed * nx
+                    b.vy += 1.25 * speed * ny
+            ground = self._surface(b.x) - .8 * b.r
+            if b.y >= ground:
+                b.y = ground
+                if math.hypot(b.vx, b.vy) > self.BREAK:
+                    self._smash(b, 0, -1)
+                else:
+                    b.state = "rest"
+                return
+
+    def _smash(self, b, nx, ny):
+        """Śnieżka rozpryskuje się na płatki, odbite w stronę (nx, ny); po upadku wracają do zaspy."""
+        self.balls.remove(b)
+        rnd, w = self.rnd, self.width()
+        n = min(self.SHARDS - len(self.puffs), round(4 + 1.6 * b.r))
+        if n <= 0:
+            return
+        hit = min(1.0, math.hypot(b.vx, b.vy) / 900)
+        dot = min(0.0, b.vx * nx + b.vy * ny)
+        vx, vy = .25 * (b.vx - 1.6 * dot * nx), .25 * (b.vy - 1.6 * dot * ny)
+        for _ in range(n):
+            a, v, r = rnd.uniform(0, 2 * math.pi), rnd.uniform(15, 50 + 130 * hit), b.r * math.sqrt(rnd.random())
+            self.puffs.append([max(0.0, min(float(w), b.x + r * math.cos(a))), b.y + r * math.sin(a),
+                               vx + v * math.cos(a), vy + v * math.sin(a), rnd.uniform(.9, 2.8),
+                               math.pi * b.r ** 2 * .7 / n])
+        self.burst = True
+        self.settle = 30.0
+
+    def _paint_balls(self, p):
+        for b in self.balls:
+            c = QPointF(b.x, b.y)
+            g = QRadialGradient(c - QPointF(b.r * .35, b.r * .4), b.r * 1.5)
+            g.setColorAt(0, mix(PANEL, "#e6ecff", .92))
+            g.setColorAt(1, mix(PANEL, "#e6ecff", .58))
+            p.setBrush(g)
+            p.drawEllipse(c, .94 * b.r, .94 * b.r)
+            for a, r in ((0, .34), (.9, .25), (1.7, .36), (2.8, .28), (3.6, .37), (4.5, .24), (5.3, .33)):
+                # grudki na brzegu: kulka nie jest idealnie okrągła i widać, że się toczy
+                p.drawEllipse(c + QPointF(math.cos(a + b.turn), math.sin(a + b.turn)) * ((1.02 - r) * b.r),
+                              r * b.r, r * b.r)
+
+    def _level(self, dt):
+        """Rozgarnięty śnieg powoli się osypuje: górki maleją, dołki się wypełniają."""
+        self.settle -= dt
+        d, k = self.drift, .5 * dt
+        self.drift = [v + k * (d[max(0, i - 1)] + d[min(self.DRIFT - 1, i + 1)] - 2 * v) for i, v in enumerate(d)]
+        self.drift_dirty = True
+
+    def _drift_scale(self):
+        return min(1.0, self.height() / 170)  # w niższym panelu zaspa jest odpowiednio niższa
+
+    def _drift_image(self):
+        """Obrazek zaspy – rysowany od nowa, gdy zmienił się rozmiar panelu albo śniegu przybyło (wtedy najwyżej
+        4 razy na sekundę, bo przyrost i tak jest niewidoczny; po ruchu kursora od razu)."""
+        dpr, now = self.devicePixelRatioF(), time.monotonic()
+        key = (self.width(), self.height(), dpr)
+        if self.drift_key != key or self.drift_dirty and now - self.drift_built > .25:
+            self.drift_dirty, self.drift_built = False, now
+            k, w = self._drift_scale(), self.width()
+            step, h = w / (self.DRIFT - 1), math.ceil(self.DRIFT_TOP * k) + 1
+            ys = [h - d * k for d in self.drift]
+            path = QPainterPath(QPointF(0, h))
+            path.lineTo(0, ys[0])
+            for i in range(self.DRIFT - 1):  # łuki przez środki odcinków – powierzchnia bez załamań
+                path.quadTo(i * step, ys[i], (i + .5) * step, (ys[i] + ys[i + 1]) / 2)
+            path.lineTo(w, ys[-1])
+            path.lineTo(w, h)
+            path.closeSubpath()
+            pm = QPixmap(math.ceil(w * dpr), math.ceil(h * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            g = QLinearGradient(0, h - self.DRIFT_MAX * k, 0, h)
+            g.setColorAt(0, mix(PANEL, "#e6ecff", .46))
+            g.setColorAt(1, mix(PANEL, "#e6ecff", .20))
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.fillPath(path, g)
+            q.end()
+            self.drift_pm, self.drift_key = pm, key
+        return self.drift_pm
+
+    def _paint_drift(self, p):
+        """Zaspa jest nieprzezroczysta: chowa lądujące płatki i podstawy słupków widma, które z niej wyrastają."""
+        pm = self._drift_image()
+        p.drawPixmap(QPointF(0, self.height() - pm.deviceIndependentSize().height()), pm)
+        p.setBrush(self.puff_color)
+        for x, y, _, _, r, _ in self.puffs:
+            p.drawEllipse(QPointF(x, y), r, r)
+
+    def _paint_snow(self, p):
+        w, h, t, r0 = self.width(), self.height() + 2 * self.FLAKE_R, self.snow_t, self.FLAKE_R
+        for x, y, r, _, sway, freq, ph, color, ox, oy in self.flakes[:self._flakes_seen()]:
+            p.setBrush(color)
+            p.drawEllipse(QPointF(x * w + sway * math.sin(t * freq + ph) + ox, y * h - r0 + oy), r, r)
+
+    # --- poświata i widmo ---
 
     def set_state(self, state):
         self.level.to(state == "playing")
@@ -503,13 +1024,17 @@ class Head(QFrame):
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        lvl = self.level.value
-        if lvl <= 0 and max(self.h) <= 0 or self.logo is None:
-            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
+        self._paint_snow(p)
+        lvl = self.level.value
+        if (lvl > 0 or max(self.h) > 0) and self.logo is not None:
+            self._paint_music(p, lvl)
+        self._paint_balls(p)
+        self._paint_drift(p)
 
+    def _paint_music(self, p, lvl):
         c = QPointF(self.logo.geometry().center())
         glow = lvl * (.75 + .25 * self.logo.breath())
         g = QRadialGradient(c, 190)
@@ -524,14 +1049,19 @@ class Head(QFrame):
         if x1 - x0 < 60:
             return
         step = (x1 - x0) / self.BARS
-        bw, top_h, bottom = max(2.0, step * .55), 30.0, float(self.height())
+        k = self._drift_scale()
+        snow = sum(self.drift) / self.DRIFT * k
+        # słupki stoją na zaspie, więc są przy niej trochę niższe – nie wchodzą na tekst
+        bw, top_h, bottom = max(2.0, step * .55), 30.0 - .4 * snow, self.height() - snow
         grad = QLinearGradient(0, bottom - top_h, 0, bottom)
         grad.setColorAt(0, alpha(ACCENT_HI, .30))
         grad.setColorAt(1, alpha(ACCENT, .05))
         p.setBrush(grad)
         for i, h in enumerate(self.h):
             hh = 2 + h * top_h
-            p.drawRoundedRect(QRectF(x0 + i * step + (step - bw) / 2, bottom - hh, bw, hh + 3), bw / 2, bw / 2)
+            x = x0 + i * step + (step - bw) / 2
+            y = self.height() - self.drift[round((x + bw / 2) / self.width() * (self.DRIFT - 1))] * k
+            p.drawRoundedRect(QRectF(x, y - hh, bw, hh + 3), bw / 2, bw / 2)
 
 
 class PlayButton(QAbstractButton):
@@ -1701,7 +2231,7 @@ class SettingsWindow(QWidget):
         super().__init__(win, Qt.Window)
         self.win = win
         self.setObjectName("settings")
-        self.setWindowTitle("Ustawienia – Open FM")
+        self.setWindowTitle(f"Ustawienia – {openfm.APP_NAME}")
         self.setMinimumWidth(660)
         self._dark_done = False
         lay = QVBoxLayout(self)
@@ -1861,7 +2391,7 @@ def search_icon():
 class Window(QMainWindow):
     def __init__(self, autoload=True, settings=None):
         super().__init__()
-        self.setWindowTitle("Open FM")
+        self.setWindowTitle(openfm.APP_NAME)
         self.resize(940, 760)
         self.setMinimumSize(860, 520)
         self.settings = settings or QSettings(QSettings.IniFormat, QSettings.UserScope, "OpenFM", "OpenFM")
@@ -1984,7 +2514,7 @@ class Window(QMainWindow):
         self.fav_btn.setIcon(icon)
         self.fav_btn.setCheckable(True)
         self.fav_btn.setCursor(Qt.PointingHandCursor)
-        self.fav_btn.setToolTip("Pokaż tylko ulubione stacje (zakładka przy stacji albo Ctrl+D)")
+        self.fav_btn.setToolTip("Pokaż tylko ulubione stacje (zakładka przy stacji albo " + MOD + "D)")
         self.fav_btn.setChecked(str(self.settings.value("favorites/only", "false")).lower() == "true")
         self.fav_btn.toggled.connect(self._fav_only)
         bar.addWidget(self.fav_btn)
@@ -2001,7 +2531,7 @@ class Window(QMainWindow):
         self.set_btn = QPushButton("  Ustawienia", objectName="eqbtn")
         self.set_btn.setIcon(gear_icon())
         self.set_btn.setCursor(Qt.PointingHandCursor)
-        self.set_btn.setToolTip("Domyślna stacja, Spotify, głośnik i equalizer (Ctrl+,)")
+        self.set_btn.setToolTip("Domyślna stacja, Spotify, głośnik i equalizer (" + MOD + ",)")
         self.set_btn.clicked.connect(lambda: self.settings_win.open())
         bar.addWidget(self.set_btn)
         body.addLayout(bar)
@@ -2038,7 +2568,8 @@ class Window(QMainWindow):
 
         self.settings_win = SettingsWindow(self)
         if not self.has_mpv:
-            hint = "Wymaga odtwarzacza mpv (winget install mpv) – ffplay nie obsługuje tej funkcji."
+            install = "brew install mpv" if MAC else "winget install mpv"
+            hint = f"Wymaga odtwarzacza mpv ({install}) – ffplay nie obsługuje tej funkcji."
             for w in (self.device_box, self.eq):
                 w.setEnabled(False)
                 w.setToolTip(hint)
@@ -2319,7 +2850,7 @@ class Window(QMainWindow):
                 it.setData(flag, ROLE_PLAYING)
         self.current = station
         self.show_header()
-        self.setWindowTitle(f"Open FM – {station['name']}")
+        self.setWindowTitle(f"{openfm.APP_NAME} – {station['name']}")
 
     def set_state(self, state):
         self.state = state
@@ -2333,7 +2864,7 @@ class Window(QMainWindow):
         self._tick_row()
         self.btn.set_playing(state != "idle")
         if state == "idle":
-            self.setWindowTitle("Open FM")
+            self.setWindowTitle(openfm.APP_NAME)
 
     def _tick_row(self):
         """Odświeża tylko wiersz granej stacji (animowany znacznik)."""
@@ -2344,7 +2875,7 @@ class Window(QMainWindow):
     def show_header(self):
         s = self.current
         if s is None:
-            self.name_lbl.setText("Open FM")
+            self.name_lbl.setText(openfm.APP_NAME)
             self.song_lbl.setText("")
             self.prev_lbl.setText("")
             self._set_song_key(None)
@@ -2409,7 +2940,7 @@ class Window(QMainWindow):
         # stacje premium (wymagają konta w Open FM) są ukryte – nie ma ich na liście ani w „Dla Ciebie”
         self.stations = [s for s in stations if not s.get("premium")]
         self.by_id = {str(s["id"]): s for s in self.stations}
-        self.name_lbl.setText("Open FM")
+        self.name_lbl.setText(openfm.APP_NAME)
         self._fill()
         self.view.intro()
         self._load_liked()
@@ -2464,7 +2995,7 @@ class Window(QMainWindow):
         self.status_lbl.set_color(ACCENT)
 
     def on_fatal(self, msg):
-        self.name_lbl.setText("Open FM")
+        self.name_lbl.setText(openfm.APP_NAME)
         self.status_lbl.setText(msg.upper())
         self.status_lbl.set_color(ACCENT)
 
@@ -2651,13 +3182,22 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OpenFM.Player")
         except Exception:
             pass
+    if MAC:  # macOS liczy punkty czcionek przy 72 dpi – bez tego napisy są o 1/4 mniejsze niż w Windows
+        QApplication.setAttribute(Qt.AA_Use96Dpi)
     app = QApplication(sys.argv)
-    app.setApplicationName("Open FM")
+    app.setApplicationName(openfm.APP_NAME)
+    if MAC:
+        app.setStyle("Fusion")  # natywny styl macOS gryzie się z własnymi arkuszami stylów
+        if hasattr(app.styleHints(), "setColorScheme"):  # Qt 6.8+: ciemny pasek tytułu
+            app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setFont(QFont(FONT, 10))
     app.setStyleSheet(stylesheet(arrow_png()))
-    if ICON.exists():
+    if ICON.exists() and not (MAC and getattr(sys, "frozen", False)):  # .app ma w Docku własną, ostrzejszą ikonę
         app.setWindowIcon(QIcon(str(ICON)))
     win = Window()
+    app.aboutToQuit.connect(win.player.stop)  # ⌘Q i „Zakończ” z Docka nie mogą zostawić grającego mpv
+    if MAC:
+        QShortcut(QKeySequence(QKeySequence.Close), win, activated=win.close)
     win.show()
     sys.exit(app.exec())
 
